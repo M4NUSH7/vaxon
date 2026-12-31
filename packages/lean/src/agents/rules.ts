@@ -34,7 +34,7 @@ const isClosed = (item: Rule) => item.action === "*" && item.resource === "*" &&
 
 /** What the file says itself; nothing here depends on the general rules. */
 function own(file: AgentFile): readonly Rule[] {
-  const has = (action: string) => file.tools === undefined || file.tools.some((tool) => matches(actionOf(tool), action))
+  const has = (action: string) => names(file, action)
   return [
     ...(file.shell && has("shell") ? patterns("shell", file.shell) : []),
     ...(file.edit && has("edit") ? patterns("edit", file.edit) : []),
@@ -82,6 +82,17 @@ function patterns(action: string, lists: NonNullable<AgentFile["shell"]>) {
     ...(lists.ask ?? []).map((resource) => rule(action, "ask", resource)),
   ]
   return [rule(action, "deny"), ...rules.toSorted((a, b) => exactness(a) - exactness(b))]
+}
+
+/** Whether the file leaves the agent this tool: it has no list of tools, or the list names it. */
+export const names = (file: AgentFile, tool: string) =>
+  file.tools === undefined || file.tools.some((item) => matches(actionOf(item), tool))
+
+/** Whether these rules take the action away as a whole, as the engine decides which tools to offer. */
+export function closes(rules: readonly Rule[], action: string) {
+  const found = rules.filter((item) => matches(item.action, action))
+  const open = found.findLastIndex((item) => item.effect !== "deny")
+  return found.findLastIndex((item) => item.effect === "deny" && item.resource === "*") > open
 }
 
 /** Whether a tool is allowed only because it is listed, so that the general setting still decides how. */

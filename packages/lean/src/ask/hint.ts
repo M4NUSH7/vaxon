@@ -1,12 +1,15 @@
 export * as LeanAskHint from "./hint.js"
 
+import { Agent } from "@vaxon/schema/agent"
 import type { Registration } from "@vaxon/plugin/effect/registration"
 import type { SessionPrompt } from "@vaxon/plugin/effect/session"
 import { Cause, Clock, Effect, Exit, Fiber, Option, Scope } from "effect"
+import { LeanAgentRules } from "../agents/rules.js"
 import type { Lean } from "../lean.js"
 import { LeanOrigin } from "../origin.js"
 import { LeanSecrets } from "../secrets.js"
 import { INERT, type Fact, type Router } from "../services.js"
+import { LeanAskAccess } from "./access.js"
 
 /** As long as the router may take to decide; both run in the same time. */
 const LIMIT_MS = 14_000
@@ -52,6 +55,10 @@ export const find = Effect.fn("LeanAsk.hint")(function* (
   const settings = lean.settings()
   const agent = info.agent ?? "build"
   if (agent === settings.memory.agent) return
+  // The line names facts and points to ask: not for an agent that lacks either.
+  const file = lean.agentFile(agent)
+  if (file && !LeanAgentRules.names(file, "ask")) return
+  if (!(yield* LeanAskAccess.remembers(lean, { sessionID: event.sessionID, agent: Agent.ID.make(agent) }))) return
   const facts = yield* lean.services.memory.related(text, settings.memory.candidates)
   if (!facts.length) return
   const likely = (weights: ReadonlyMap<string, number>) =>

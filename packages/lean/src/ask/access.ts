@@ -1,14 +1,28 @@
 export * as LeanAskAccess from "./access.js"
 
 import path from "node:path"
+import { Agent } from "@vaxon/schema/agent"
 import type { Tool } from "@vaxon/schema/tool"
 import { Effect, Semaphore } from "effect"
+import { LeanAgentRules } from "../agents/rules.js"
 import type { Lean } from "../lean.js"
 import type { Access } from "./source.js"
 import { LeanAskFiles } from "./sources/files.js"
 
 /** The call of the tool, which the engine shows with a question about a permission. */
 export type Caller = Pick<Tool.Context, "sessionID" | "agent" | "messageID" | "id">
+
+// [SOT:policy:ask-memory] whether the rules of the agent and its session leave it the memory; unreadable rules do not
+export const remembers = Effect.fnUntraced(function* (
+  lean: Pick<Lean, "ctx">,
+  caller: Pick<Caller, "sessionID" | "agent">,
+) {
+  const rules = yield* Effect.all([
+    lean.ctx.agent.get({ agentID: Agent.ID.make(caller.agent) }).pipe(Effect.map((found) => found.data.permissions)),
+    lean.ctx.session.get({ sessionID: caller.sessionID }).pipe(Effect.map((found) => found.permissions ?? [])),
+  ]).pipe(Effect.orElseSucceed(() => undefined))
+  return rules !== undefined && !LeanAgentRules.closes(rules.flat(), "memory")
+})
 
 // [SOT:policy:ask-access] the engine's own rules for the session and agent that ask, as its read tool applies them
 export function make(lean: Pick<Lean, "ctx" | "folders">, caller: Caller): Access {

@@ -98,8 +98,8 @@ async function start(options: Options = {}) {
     const call = calls.shift()
     if (!call) return { text: "done" }
     const code = `return await tools[${JSON.stringify(call.name)}](${JSON.stringify(call.input)})`
-    // Reading is offered directly, everything else through Code Mode.
-    return { tools: [call.name === "read" ? call : { name: "execute", input: { code } }] }
+    // Reading and asking are offered directly, everything else through Code Mode.
+    return { tools: [call.name === "read" || call.name === "ask" ? call : { name: "execute", input: { code } }] }
   })
   open.push(provider.stop)
   const lean = options.lean ?? ON
@@ -132,7 +132,10 @@ async function start(options: Options = {}) {
   const lines = async (): Promise<any[]> => {
     const files = [...new Bun.Glob("sessions/*.jsonl").scanSync({ cwd: path.join(tool.project, ".lean") })]
     const texts = await Promise.all(files.map((file) => Bun.file(path.join(tool.project, ".lean", file)).text()))
-    return texts.flatMap((text) => text.trim().split("\n")).map((line) => JSON.parse(line)).sort((a, b) => a.at - b.at)
+    return texts
+      .flatMap((text) => text.trim().split("\n"))
+      .map((line) => JSON.parse(line))
+      .sort((a, b) => a.at - b.at)
   }
   /** Puts facts into the memory of the project, each `use` unless it says otherwise. */
   const remember = async (facts: readonly { id: string; text: string; trust?: string }[]) => {
