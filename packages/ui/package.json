@@ -1,0 +1,11 @@
+{
+  "name": "@vaxon/ui",
+  "private": true,
+  "version": "2.7.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    "./package.json": "./package.json",
+    "./audio/*": "./src/assets/audio/*"
+  }
+}

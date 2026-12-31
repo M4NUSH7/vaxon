@@ -1,0 +1,79 @@
+# The public proof of a published commit: every check, every test on Linux and Windows, and the compiled tool.
+# Each job runs a command that also runs on a developer's PC, so a red job can be repeated there.
+name: vaxon
+on:
+  push:
+    branches: [main, "ci/**"]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer commit cancels the run of its own pull request or ci/ branch; runs of main and of tags always finish.
+concurrency:
+  group: vaxon-${{ github.ref }}-${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')) && 'newest' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/') }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  run:
+    # A private copy of this repository proves its commits elsewhere.
+    if: ${{ !github.event.repository.private }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # Ends a job that hangs; it is no limit for a test.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: checks, os: ubuntu-24.04, run: bun script/checks.ts }
+          - { name: tests linux 1/3, os: ubuntu-24.04, run: bun script/test-all.ts --shard=1/3 }
+          - { name: tests linux 2/3, os: ubuntu-24.04, run: bun script/test-all.ts --shard=2/3 }
+          - { name: tests linux 3/3, os: ubuntu-24.04, run: bun script/test-all.ts --shard=3/3 }
+          - { name: tests windows 1/4, os: windows-2025, run: bun script/test-all.ts --shard=1/4 }
+          - { name: tests windows 2/4, os: windows-2025, run: bun script/test-all.ts --shard=2/4 }
+          - { name: tests windows 3/4, os: windows-2025, run: bun script/test-all.ts --shard=3/4 }
+          - { name: tests windows 4/4, os: windows-2025, run: bun script/test-all.ts --shard=4/4 }
+          - { name: build linux, os: ubuntu-24.04, run: bun script/gate.ts --only=build }
+          - { name: build windows, os: windows-2025, run: bun script/gate.ts --only=build }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # One of the checks compares with main, so its job needs the history; the others need one commit.
+          fetch-depth: ${{ matrix.name == 'checks' && '0' || '1' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      # The default folder is an 8.3 short name on Windows, and paths are compared in their long form.
+      - name: Long temporary path
+        if: runner.os == 'Windows'
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: bun install --frozen-lockfile
+      - run: bun script/tools.ts --install
+      - run: ${{ matrix.run }}
+      # Holds the full output of each process and the observed test-skips.json.
+      - name: Keep the logs of a red run
+        # A job that reaches its time limit counts as cancelled.
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ strategy.job-index }}
+          path: .scratch/test-runs
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

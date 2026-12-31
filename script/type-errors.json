@@ -1,0 +1,558 @@
+{
+  "packages/ai/script/catalog.ts": {
+    "TS2307": 1
+  },
+  "packages/ai/script/setup-recording-env.ts": {
+    "TS2339": 2
+  },
+  "packages/ai/test/adapter.test.ts": {
+    "TS2353": 1
+  },
+  "packages/ai/test/api-media.test.ts": {
+    "TS2345": 6
+  },
+  "packages/ai/test/api.test.ts": {
+    "TS2345": 10,
+    "TS2741": 1
+  },
+  "packages/ai/test/auth.test.ts": {
+    "TS2345": 7
+  },
+  "packages/ai/test/cache-policy.test.ts": {
+    "TS2339": 1,
+    "TS2769": 2
+  },
+  "packages/ai/test/compaction.test.ts": {
+    "TS2769": 1
+  },
+  "packages/ai/test/conformance.test.ts": {
+    "TS2769": 2
+  },
+  "packages/ai/test/decision.test.ts": {
+    "TS2769": 3
+  },
+  "packages/ai/test/effort-updates.test.ts": {
+    "TS2345": 1,
+    "TS2739": 1
+  },
+  "packages/ai/test/endpoint.test.ts": {
+    "TS18046": 1,
+    "TS2345": 2,
+    "TS7006": 1
+  },
+  "packages/ai/test/error-partial.test.ts": {
+    "TS2345": 4,
+    "TS2353": 1,
+    "TS2571": 1,
+    "TS2739": 2,
+    "TS2769": 3,
+    "TS6133": 1
+  },
+  "packages/ai/test/executor.test.ts": {
+    "TS2322": 2
+  },
+  "packages/ai/test/exports.test.ts": {
+    "TS2339": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/google-interactions-images.test.ts": {
+    "TS2769": 2
+  },
+  "packages/ai/test/google-interactions-video.test.ts": {
+    "TS2322": 1,
+    "TS2345": 2,
+    "TS2769": 1
+  },
+  "packages/ai/test/http-hooks.test.ts": {
+    "TS2322": 1,
+    "TS2345": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/http-timeout.test.ts": {
+    "TS2322": 17,
+    "TS2345": 12,
+    "TS6133": 1
+  },
+  "packages/ai/test/image-job.test.ts": {
+    "TS2741": 1
+  },
+  "packages/ai/test/image.test.ts": {
+    "TS2322": 2,
+    "TS2345": 1,
+    "TS2353": 1,
+    "TS6133": 2
+  },
+  "packages/ai/test/job-outcomes.test.ts": {
+    "TS2345": 1
+  },
+  "packages/ai/test/lib/queued-image.ts": {
+    "TS2322": 1,
+    "TS2339": 1,
+    "TS2345": 1,
+    "TS2698": 1
+  },
+  "packages/ai/test/llm.test.ts": {
+    "TS6133": 3
+  },
+  "packages/ai/test/media-outcomes.test.ts": {
+    "TS2345": 2,
+    "TS2488": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/media.test.ts": {
+    "TS2339": 1,
+    "TS2769": 3
+  },
+  "packages/ai/test/meta-video.test.ts": {
+    "TS2769": 1
+  },
+  "packages/ai/test/minimax-video.test.ts": {
+    "TS2345": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/openai-freeform.test.ts": {
+    "TS2345": 1,
+    "TS2769": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/openrouter-video.test.ts": {
+    "TS2339": 2,
+    "TS2769": 1
+  },
+  "packages/ai/test/provider-error.test.ts": {
+    "TS2322": 3,
+    "TS2353": 1
+  },
+  "packages/ai/test/provider-package.test.ts": {
+    "TS2339": 8,
+    "TS2345": 2,
+    "TS2349": 1,
+    "TS2769": 7
+  },
+  "packages/ai/test/provider.test.ts": {
+    "TS2339": 1
+  },
+  "packages/ai/test/provider/alibaba-capabilities.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/alibaba.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/alibaba.test.ts": {
+    "TS2322": 2,
+    "TS2345": 1,
+    "TS2353": 1,
+    "TS2769": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/anthropic-messages.test.ts": {
+    "TS2345": 1,
+    "TS2769": 1,
+    "TS7006": 1
+  },
+  "packages/ai/test/provider/anthropic-thinking-binding.test.ts": {
+    "TS2345": 3
+  },
+  "packages/ai/test/provider/async-tools.recorded.test.ts": {
+    "TS2322": 1,
+    "TS2345": 1
+  },
+  "packages/ai/test/provider/azure.test.ts": {
+    "TS2322": 1
+  },
+  "packages/ai/test/provider/bedrock-converse-thinking-binding.recorded.test.ts": {
+    "TS2345": 2
+  },
+  "packages/ai/test/provider/bedrock-converse.test.ts": {
+    "TS2322": 1,
+    "TS7006": 3
+  },
+  "packages/ai/test/provider/bedrock-mantle.test.ts": {
+    "TS2322": 3,
+    "TS2339": 1,
+    "TS6133": 1,
+    "TS7006": 3
+  },
+  "packages/ai/test/provider/cartesia-speech.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/cloudflare-workers-ai-images.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/cloudflare.test.ts": {
+    "TS2322": 3,
+    "TS2345": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/cohere.recorded.test.ts": {
+    "TS18048": 7,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/cohere.test.ts": {
+    "TS2769": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/conversation-lowering.test.ts": {
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/deepinfra-images.test.ts": {
+    "TS2345": 2
+  },
+  "packages/ai/test/provider/digitalocean.recorded.test.ts": {
+    "TS18048": 6
+  },
+  "packages/ai/test/provider/elevenlabs-speech.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/empty-tool-choice.test.ts": {
+    "TS2322": 2
+  },
+  "packages/ai/test/provider/explicit-compaction.test.ts": {
+    "TS2345": 2
+  },
+  "packages/ai/test/provider/freeform-tools.test.ts": {
+    "TS2322": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/gemini-openai-chat.recorded.test.ts": {
+    "TS6133": 1,
+    "TS7006": 1
+  },
+  "packages/ai/test/provider/gemini.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/google-interactions.recorded.test.ts": {
+    "TS6133": 1,
+    "TS7006": 1
+  },
+  "packages/ai/test/provider/google-transcription.recorded.test.ts": {
+    "TS2769": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/google-vertex-interactions.test.ts": {
+    "TS2339": 2,
+    "TS2739": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/google-vertex.test.ts": {
+    "TS2339": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/groq.recorded.test.ts": {
+    "TS2345": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/groq.test.ts": {
+    "TS2339": 1
+  },
+  "packages/ai/test/provider/media-entrypoints.test.ts": {
+    "TS2345": 2
+  },
+  "packages/ai/test/provider/meta-capabilities.test.ts": {
+    "TS2353": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/meta-images.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/meta-messages.recorded.test.ts": {
+    "TS2345": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/meta-search.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/meta.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/meta.test.ts": {
+    "TS2339": 4,
+    "TS2739": 1,
+    "TS2769": 2
+  },
+  "packages/ai/test/provider/minimax-images.test.ts": {
+    "TS2345": 1
+  },
+  "packages/ai/test/provider/minimax.recorded.test.ts": {
+    "TS2345": 2,
+    "TS2353": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/minimax.test.ts": {
+    "TS2339": 3,
+    "TS2739": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/mistral-chat.test.ts": {
+    "TS2339": 1,
+    "TS2769": 2,
+    "TS6133": 1,
+    "TS7006": 1
+  },
+  "packages/ai/test/provider/mistral.recorded.test.ts": {
+    "TS2345": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/moonshot-capabilities.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/moonshot.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/moonshot.test.ts": {
+    "TS2339": 2,
+    "TS2345": 1,
+    "TS2739": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/native-providers.test.ts": {
+    "TS2322": 1,
+    "TS2339": 4,
+    "TS2353": 2
+  },
+  "packages/ai/test/provider/open-responses-errors.test.ts": {
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/open-responses-finals.test.ts": {
+    "TS2322": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/open-responses-replay.test.ts": {
+    "TS2339": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/openai-chat-reasoning.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/openai-chat.test.ts": {
+    "TS2322": 1,
+    "TS2739": 1,
+    "TS7006": 4
+  },
+  "packages/ai/test/provider/openai-compatible-chat.test.ts": {
+    "TS6133": 1,
+    "TS7006": 2
+  },
+  "packages/ai/test/provider/openai-compatible-responses.test.ts": {
+    "TS2339": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/openai-images.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/openai-responses-images.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/openai-responses-websocket.recorded.test.ts": {
+    "TS2305": 1,
+    "TS2322": 2,
+    "TS2345": 7
+  },
+  "packages/ai/test/provider/openai-responses.test.ts": {
+    "TS2339": 10,
+    "TS2739": 2,
+    "TS2769": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/openai-transcription.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/opencode.test.ts": {
+    "TS2709": 1
+  },
+  "packages/ai/test/provider/openrouter-images.recorded.test.ts": {
+    "TS2322": 1
+  },
+  "packages/ai/test/provider/openrouter-video.recorded.test.ts": {
+    "TS2339": 1
+  },
+  "packages/ai/test/provider/openrouter.test.ts": {
+    "TS2353": 2,
+    "TS7006": 2
+  },
+  "packages/ai/test/provider/responses-routes.recorded.test.ts": {
+    "TS18048": 1,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/venice.recorded.test.ts": {
+    "TS2345": 7,
+    "TS6133": 1,
+    "TS7006": 1
+  },
+  "packages/ai/test/provider/venice.test.ts": {
+    "TS2345": 2,
+    "TS2739": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/provider/vercel-ai-gateway-images.recorded.test.ts": {
+    "TS2322": 1,
+    "TS2339": 1
+  },
+  "packages/ai/test/provider/vercel-ai-gateway.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/vercel-ai-gateway.test.ts": {
+    "TS2769": 2,
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/xai-images.test.ts": {
+    "TS2322": 1
+  },
+  "packages/ai/test/provider/xai-responses.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/xai-video.recorded.test.ts": {
+    "TS2339": 2
+  },
+  "packages/ai/test/provider/zai-capabilities.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/zai.recorded.test.ts": {
+    "TS6133": 1
+  },
+  "packages/ai/test/provider/zai.test.ts": {
+    "TS2349": 2,
+    "TS2353": 1,
+    "TS2769": 1
+  },
+  "packages/ai/test/raw-events.test.ts": {
+    "TS2769": 1
+  },
+  "packages/ai/test/reasoning.test.ts": {
+    "TS2769": 3
+  },
+  "packages/ai/test/recorded-scenarios.ts": {
+    "TS18048": 1,
+    "TS2339": 2,
+    "TS2367": 1
+  },
+  "packages/ai/test/schema.test.ts": {
+    "TS2345": 1,
+    "TS2769": 2
+  },
+  "packages/ai/test/seedance-video.test.ts": {
+    "TS2345": 1,
+    "TS2769": 3
+  },
+  "packages/ai/test/speech.test.ts": {
+    "TS2345": 5
+  },
+  "packages/ai/test/sse-drain.test.ts": {
+    "TS2741": 1
+  },
+  "packages/ai/test/stream-diagnostics.test.ts": {
+    "TS2353": 1
+  },
+  "packages/ai/test/tool-runtime.test.ts": {
+    "TS2638": 1,
+    "TS2769": 2
+  },
+  "packages/ai/test/tool-standard-schema.test.ts": {
+    "TS2322": 1,
+    "TS2554": 1
+  },
+  "packages/ai/test/tool-stream.test.ts": {
+    "TS2345": 1
+  },
+  "packages/ai/test/tool-updates.test.ts": {
+    "TS18046": 2,
+    "TS2339": 6,
+    "TS2345": 1,
+    "TS7006": 12
+  },
+  "packages/ai/test/transcription.test.ts": {
+    "TS2345": 3
+  },
+  "packages/ai/test/video.test.ts": {
+    "TS2322": 2,
+    "TS2769": 1
+  },
+  "packages/ai/test/websocket-pool-lifecycle.test.ts": {
+    "TS2339": 1,
+    "TS2345": 1,
+    "TS2741": 3
+  },
+  "packages/ai/test/websocket-pool-session.test.ts": {
+    "TS2345": 2,
+    "TS2503": 2
+  },
+  "packages/ai/test/websocket-pool.test.ts": {
+    "TS2741": 2
+  },
+  "packages/client/test/effect.test.ts": {
+    "TS2322": 2,
+    "TS2345": 1,
+    "TS2769": 7,
+    "TS6133": 1
+  },
+  "packages/client/test/promise.test.ts": {
+    "TS2339": 1,
+    "TS2741": 41,
+    "TS2769": 16
+  },
+  "packages/client/test/session-parent-create.test.ts": {
+    "TS2741": 1
+  },
+  "packages/client/test/solid-compaction.test.ts": {
+    "TS2322": 2,
+    "TS2345": 7,
+    "TS2741": 1
+  },
+  "packages/client/test/solid-connection.test.ts": {
+    "TS2741": 1
+  },
+  "packages/client/test/solid-data.test.ts": {
+    "TS2322": 6,
+    "TS2339": 5,
+    "TS2345": 10,
+    "TS2741": 31,
+    "TS2769": 1
+  },
+  "packages/client/test/solid-eviction.test.ts": {
+    "TS2345": 1,
+    "TS2741": 1
+  },
+  "packages/client/test/solid-flag.test.ts": {
+    "TS2741": 1
+  },
+  "packages/client/test/solid-inbox-race.test.ts": {
+    "TS2322": 1,
+    "TS2339": 53,
+    "TS2353": 2,
+    "TS2741": 1,
+    "TS2769": 3
+  },
+  "packages/client/test/solid-job.test.ts": {
+    "TS2352": 1,
+    "TS2741": 1
+  },
+  "packages/client/test/solid-pending-status.test.ts": {
+    "TS2741": 1
+  },
+  "packages/client/test/solid-pty-protocol.test.ts": {
+    "TS2769": 2
+  },
+  "packages/client/test/solid-pty.test.ts": {
+    "TS2741": 3
+  },
+  "packages/client/test/solid-refresh.test.ts": {
+    "TS2322": 2,
+    "TS2741": 7
+  },
+  "packages/client/test/worktree.test.ts": {
+    "TS2769": 3
+  },
+  "packages/http-recorder/script/verify-package.ts": {
+    "TS4104": 1
+  },
+  "script/drive/shell-output.ts": {
+    "TS2307": 2,
+    "TS7031": 5
+  },
+  "script/drive/subagent-eviction.ts": {
+    "TS2307": 2,
+    "TS2347": 1,
+    "TS7006": 8,
+    "TS7031": 6
+  }
+}

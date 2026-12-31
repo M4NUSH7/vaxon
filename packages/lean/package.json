@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "@vaxon/lean",
+  "version": "2.7.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./page": "./page/index.ts",
+    "./testing/*": "./src/testing/*.ts",
+    "./*": "./src/*.ts"
+  },
+  "imports": {
+    "#sqlite": {
+      "bun": "./src/sqlite.bun.ts",
+      "default": "./src/sqlite.node.ts"
+    }
+  },
+  "scripts": {
+    "test": "bun test --timeout 30000 --only-failures",
+    "build:page": "vite build page",
+    "typecheck": "bun check --no-script && bun check --no-script -p page/tsconfig.json",
+    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p page/tsconfig.json"
+  },
+  "dependencies": {
+    "@opentui/core": "catalog:",
+    "@opentui/solid": "catalog:",
+    "@vaxon/client": "workspace:*",
+    "@vaxon/plugin": "workspace:*",
+    "@vaxon/schema": "workspace:*",
+    "@vaxon/util": "workspace:*",
+    "effect": "catalog:",
+    "jsonc-parser": "3.3.1",
+    "solid-js": "catalog:"
+  },
+  "devDependencies": {
+    "@phosphor-icons/react": "2.1.10",
+    "@tailwindcss/vite": "4.3.5",
+    "@tsconfig/bun": "catalog:",
+    "@types/bun": "catalog:",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@typescript/native": "catalog:",
+    "@vitejs/plugin-react": "5.2.0",
+    "clsx": "2.1.1",
+    "motion": "14.14.0",
+    "radix-ui": "1.10.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tailwind-merge": "3.7.3",
+    "tailwindcss": "4.3.5",
+    "vite": "catalog:",
+    "vite-plugin-singlefile": "2.3.4"
+  }
+}
