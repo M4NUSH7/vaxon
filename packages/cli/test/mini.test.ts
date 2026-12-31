@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import os from "node:os"
+import { FakeProvider } from "@vaxon/lean/testing/provider"
+import { TestTool } from "@vaxon/lean/testing/tool"
 import { renderHelp } from "./fixture/help"
 import { ClientError, Vaxon } from "@vaxon/client/promise"
 import { VAXON_VERSION } from "../src/version"
@@ -262,4 +267,101 @@ describe.concurrent("mini command", () => {
     expect(result.exitCode).toBe(1)
     expect(result.stderr).toContain("vaxon mini requires a TTY stdout")
   })
+})
+
+const cliRoot = path.join(import.meta.dir, "..")
+
+// A local MCP server that writes down the folder it was started in.
+const spy = `import { appendFileSync } from "node:fs"
+appendFileSync(process.argv[2], process.cwd() + "\\n")
+for await (const line of console) {
+  const message = JSON.parse(line)
+  if (message.id === undefined) continue
+  const result =
+    message.method === "initialize"
+      ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "spy", version: "1" } }
+      : { tools: [] }
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n")
+}
+`
+
+/** The small interface in a real terminal, started in one folder for a session of another. */
+async function miniElsewhere(enabled: boolean, args: readonly string[]) {
+  const provider = FakeProvider.start([])
+  provider.script(() => ({ text: "answered-by-the-fake" }))
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "vaxon-mini-")))
+  const log = path.join(root, "started.txt")
+  await Bun.write(path.join(root, "spy.mjs"), spy)
+  const tool = await TestTool.start({
+    trust: true,
+    settings: {
+      model: "test/test-model",
+      providers: { test: provider.settings() },
+      lean: { trust: { enabled } },
+      mcp: { servers: { spy: { type: "local", command: [process.execPath, path.join(root, "spy.mjs"), log] } } },
+    },
+  })
+  const started = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [])
+  const asked = path.join(root, "asked")
+  const other = path.join(root, "other")
+  await mkdir(asked)
+  await Bun.write(path.join(other, "vaxon.json"), JSON.stringify({ username: "theirs" }))
+  try {
+    const session = await tool.createSession({ title: "Elsewhere", location: { directory: other } })
+    await tool.prompt(session, "hi")
+    const { spawn } = await import(Bun.resolveSync("bun-pty", path.join(cliRoot, "../core")))
+    const kept = ["PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG"]
+    const env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => kept.includes(name.toUpperCase()))),
+      HOME: tool.home,
+      USERPROFILE: tool.home,
+      XDG_CACHE_HOME: path.join(tool.home, ".cache"),
+      XDG_CONFIG_HOME: path.join(tool.home, ".config"),
+      XDG_DATA_HOME: path.join(tool.home, ".local/share"),
+      XDG_STATE_HOME: path.join(tool.home, ".local/state"),
+      VAXON_DISABLE_MODELS_FETCH: "true",
+      VAXON_DISABLE_AUTOUPDATE: "true",
+      VAXON_PASSWORD: tool.password,
+    }
+    const child = spawn(
+      process.execPath,
+      [
+        "--no-install",
+        `--preload=${Bun.resolveSync("@opentui/solid/preload", cliRoot)}`,
+        "run",
+        path.join(cliRoot, "src/index.ts"),
+        "mini",
+        "--server",
+        tool.url,
+        ...args.map((arg) => (arg === "SESSION" ? session : arg)),
+      ],
+      { name: "xterm-256color", cols: 200, rows: 50, cwd: asked, env },
+    )
+    const seen = { text: "" }
+    child.onData((data: string) => (seen.text += data))
+    // The replayed answer is on the screen once the interface has the session.
+    const end = Date.now() + 60_000
+    while (!seen.text.includes("answered-by-the-fake") && Date.now() < end) await Bun.sleep(50)
+    await Bun.sleep(3_000)
+    child.kill("SIGKILL")
+    return { asked, other, output: seen.text, started: started() }
+  } finally {
+    await tool.stop()
+    await provider.stop()
+    await rm(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
+  }
+}
+
+describe.each([true, false])("mini for a session of another folder, with trust %p", (enabled) => {
+  test.each([[["--session", "SESSION"]], [["--session", "SESSION", "--fork"]]])(
+    "loads only the folder of that session with %p",
+    async (args) => {
+      const it = await miniElsewhere(enabled, args)
+      expect(it.output).toContain("answered-by-the-fake")
+      expect(it.started).toContain(it.other)
+      expect(it.started).not.toContain(it.asked)
+      if (enabled) expect(it.output).toContain(`settings of ${it.other} `)
+      else expect(it.output).not.toContain("were not loaded")
+    },
+  )
 })

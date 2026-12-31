@@ -17,6 +17,7 @@ import { Flag } from "@vaxon/core/flag"
 import { Form } from "@vaxon/core/form"
 import { Integration } from "@vaxon/core/integration"
 import { KV } from "@vaxon/core/kv"
+import { Lean } from "@vaxon/core/lean"
 import { Location } from "@vaxon/core/location"
 import { Mcp } from "@vaxon/core/mcp/index"
 import { McpPool } from "@vaxon/core/mcp/pool"
@@ -161,6 +162,8 @@ export interface Configuration {
   readonly identities?: Record<string, unknown>
   /** Flags set in config, which `configure` can change, as `experimental.<key>`. */
   readonly experimental?: Record<string, boolean>
+  /** The `lean` section. */
+  readonly lean?: Document["info"]["lean"]
 }
 
 export interface Open extends Configuration {
@@ -220,6 +223,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             mcp: new ConfigMCP.Info({ timeout: configuration.timeout, servers: configuration.servers ?? {} }),
             identities: configuration.identities && decodeIdentities(configuration.identities),
             experimental: configuration.experimental && decodeExperimental(configuration.experimental),
+            ...(configuration.lean === undefined ? {} : { lean: configuration.lean }),
           }),
         })
       const config = yield* Layer.build(Config.testLayer([document(input)]))
@@ -233,6 +237,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             Skill.node,
             Command.node,
             Location.node,
+            Lean.node,
             Tool.node,
             McpTool.node,
             plugins(!input.unconfigured),
@@ -283,6 +288,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
       return {
         directory,
         mcp,
+        lean: Context.get(context, Lean.Service),
         integrations: Context.get(context, Integration.Service),
         kv: Context.get(context, KV.Service),
         forms: Context.get(context, Form.Service),

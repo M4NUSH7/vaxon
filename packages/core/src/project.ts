@@ -13,6 +13,8 @@ import { Workspace } from "@vaxon/schema/workspace"
 import { Worktree } from "@vaxon/schema/worktree"
 import { FSUtil } from "@vaxon/util/fs-util"
 import { Git } from "./git.js"
+import { LeanGit } from "./lean-git.js"
+import { LeanTrust } from "@vaxon/lean/trust/index"
 import { AppProcess, collectStream } from "@vaxon/util/process"
 import { makeGlobalNode } from "@vaxon/util/effect/app-node"
 import { Global } from "@vaxon/util/global"
@@ -214,6 +216,9 @@ const layer = Layer.effect(
     const hostLocal = host.available
     const connector = yield* WorkspaceConnector.Service
     const global = yield* Global.Service
+    // [lean] a project is found before the user can say yes, and its ID may not depend on the answer
+    const gate = yield* LeanTrust.Current
+    const asks = gate ? LeanGit.asks(global.config) : Effect.succeed(false)
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
@@ -607,10 +612,14 @@ const layer = Layer.effect(
       return { resolved, legacy, cacheable }
     })
 
+    // [lean] finding a project runs no hook and fetches no missing object
+    const gitFind = (dotGit: AbsolutePath) =>
+      Effect.flatMap(asks, (barred) => Effect.provideService(gitDiscover(dotGit), LeanGit.Barred, barred))
+
     // Keyed by `.git` path plus its metadata fingerprint, so repeat resolves spawn no git.
     const gitCache = yield* Cache.make({
       capacity: 512,
-      lookup: (key: string) => gitDiscover(AbsolutePath.make(key.slice(0, key.indexOf("\u0000")))),
+      lookup: (key: string) => gitFind(AbsolutePath.make(key.slice(0, key.indexOf("\u0000")))),
     })
 
     const runRemoteGit = Effect.fnUntraced(function* (
@@ -620,10 +629,16 @@ const layer = Layer.effect(
     ) {
       return yield* Effect.scoped(
         Effect.gen(function* () {
-          const command = ChildProcess.make("git", args, {
+          const barred = yield* asks // [lean]
+          const command = ChildProcess.make("git", barred ? [...LeanGit.BARRIER.flags, ...args] : args, {
             cwd,
             stdin: "ignore",
-            env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+            // [lean] without the keys of model providers
+            env: yield* LeanGit.environment(cwd, {
+              GIT_TERMINAL_PROMPT: "0",
+              LC_ALL: "C",
+              ...(barred ? LeanGit.BARRIER.env : {}),
+            }),
             extendEnv: true,
           })
           const handle = yield* spawner.spawn(command)
@@ -763,11 +778,13 @@ const layer = Layer.effect(
     // Mercurial identity uses the cached ID or the first root changeset; remote-derived
     // identity (the git `remote()` path) is a follow-up.
     const hgRoot = Effect.fnUntraced(function* (worktree: AbsolutePath) {
+      const skip = (yield* asks) ? LeanGit.SKIP_HGRC : {} // [lean]
       const result = yield* proc
         .run(
           ChildProcess.make("hg", ["log", "-r", "roots(all())", "-T", "{node}\n"], {
             cwd: worktree,
-            env: { HGPLAIN: "1" },
+            // [lean] without the keys of model providers
+            env: yield* LeanGit.environment(worktree, { HGPLAIN: "1", ...skip }),
             extendEnv: true,
             stdin: "ignore",
           }),
@@ -834,7 +851,7 @@ const layer = Layer.effect(
           ? yield* Cache.get(gitCache, key).pipe(
               Effect.tap((entry) => (entry.cacheable ? Effect.void : Cache.invalidate(gitCache, key))),
             )
-          : yield* gitDiscover(dotGit)
+          : yield* gitFind(dotGit)
         if (discovered.resolved) return yield* save(discovered.resolved, discovered.legacy)
       }
 

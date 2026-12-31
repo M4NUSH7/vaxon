@@ -1,0 +1,3 @@
+Add archiving to the notes app in `src/`.
+
+A note gets `archivedAt`: `null`, or the time it was archived. `store.archive(id, at)` and `store.restore(id)` change it; archiving again keeps the first time; an unknown id throws. `store.list()` leaves archived notes out, `store.list({ archived: true })` returns only them, and `search` ignores them unless given `{ archived: true }`, which then searches all notes. Saved files written before this change have no `archivedAt` and must load as not archived; the saved form has `version: 2`, and loading a `version` above 2 throws. The command line function `run(store, args, now)` gains `archive <id>`, `restore <id>` and `list --archived`.

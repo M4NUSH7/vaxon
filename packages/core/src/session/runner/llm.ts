@@ -216,6 +216,17 @@ const layer = Layer.effect(
                 // Control-only drains such as a manual compaction never ran the model, so they skip the hook.
                 if (pending._tag === "Parked" || at._tag !== "BetweenTurns") return DrainResult.Complete()
                 // The Session would go idle; a plugin may admit input to keep this execution working.
+                // [lean] the checks end the turn before a goal is judged; input they admit skips the idle hook
+                if (yield* hooks.has("session", "experimental.idle.before")) {
+                  yield* restore(
+                    SessionBackground.outstanding(jobs, store, sessionID).pipe(
+                      Effect.flatMap((background) =>
+                        hooks.trigger("session", "experimental.idle.before", { sessionID, background }),
+                      ),
+                    ),
+                  )
+                  if (yield* SessionInbox.has(db, sessionID, "input")) continue
+                }
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
                     Effect.flatMap((background) =>

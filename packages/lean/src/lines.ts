@@ -87,7 +87,7 @@ export const Tool = Schema.Struct({
   files: optional(Schema.Array(Schema.String)),
 })
 
-export const Point = Schema.Literals(["route", "subagent", "memory_read", "memory_write"])
+export const Point = Schema.Literals(["route", "subagent", "memory_read", "memory_write", "ask_route", "ask_read"])
 export type Point = typeof Point.Type
 
 export const Option = Schema.Struct({
@@ -131,6 +131,7 @@ export const Decision = Schema.Struct({
   rule: Schema.String,
   chosen: Schema.String,
   outcome: Outcome,
+  used: optional(Schema.Struct({ tokens: Tokens, costUsd: optional(Schema.Finite) })),
 })
 
 export const Agent = Schema.Struct({

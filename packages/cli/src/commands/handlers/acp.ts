@@ -9,6 +9,7 @@ import { ACP } from "../../acp/agent"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Standalone } from "../../services/standalone"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 
 export default Runtime.handler(
   Commands.commands.acp,
@@ -32,7 +33,13 @@ export default Runtime.handler(
       ),
       Effect.provide(FetchHttpClient.layer),
     )
-    const connection = yield* ACP.connect(client, ndJsonStream(Writable.toWeb(process.stdout), Bun.stdin.stream()))
+    // [lean] editors show or log the errors of an agent; its other output is the protocol
+    const opened = LeanTrustLine.once({ url: endpoint.url, headers: Service.headers(endpoint) })
+    const connection = yield* ACP.connect(
+      client,
+      ndJsonStream(Writable.toWeb(process.stdout), Bun.stdin.stream()),
+      opened,
+    )
     const failure = yield* Effect.raceFirst(
       Effect.promise(() => connection.closed).pipe(
         Effect.map(() =>

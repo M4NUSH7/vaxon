@@ -18,12 +18,15 @@ export async function createAppFixture(
     config?: Config.Info
     args?: TuiInput["args"]
     fetch?: FetchHandler
+    // Files below the folder that holds `config`, `home` and `data`, written before the start.
+    files?: Readonly<Record<string, string>>
     // A renderer whose owner already set up its terminal, such as the simulation renderer.
     setup?: TestRendererSetup
   } = {},
 ) {
   const { run } = await import("../../src/app")
   const root = await tmpdir()
+  for (const [file, text] of Object.entries(input.files ?? {})) await Bun.write(path.join(root.path, file), text)
   const setup =
     input.setup ??
     (await createTestRenderer({

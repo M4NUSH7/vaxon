@@ -78,6 +78,23 @@ describe("dividing the files of this repository", () => {
       expect(files.sort()).toEqual(every)
     })
 
+  test("the two files that start git many times at once never run beside each other", () => {
+    const together = ["test/snapshot.test.ts", "test/vcs.test.ts"]
+    // Both cost much here, so a plan that only looks at the times puts them apart.
+    const heavy = estimator(packages, Object.fromEntries(together.map((file) => [pathOf("core", file), 60])))
+    for (let count = 1; count <= 4; count++) {
+      const parts = Array.from({ length: count }, (_, index) => shard(packages, heavy, index + 1, count)).flatMap(
+        (mine) => plan(packages, mine, heavy, () => false),
+      )
+      const holding = parts.filter(
+        (part) => part.package === "core" && together.some((file) => part.files.includes(file)),
+      )
+      expect(holding).toHaveLength(1)
+      expect(holding[0]!.files).toEqual(expect.arrayContaining(together))
+      expect(parts.flatMap((part) => part.files.map((file) => pathOf(part.package, file))).sort()).toEqual(every)
+    }
+  })
+
   test("files that replay recordings get a process with CI set, and no other file does", () => {
     const parts = plan(packages, packages, cost, (_, file) => file === "test/session-runner-recorded.test.ts")
     expect(parts.filter((part) => part.ci).map((part) => part.files)).toEqual([

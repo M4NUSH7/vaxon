@@ -561,6 +561,17 @@ const Root = Spec.make(typeof VAXON_CLI_NAME === "string" ? VAXON_CLI_NAME : "va
         }),
       ],
     }),
+    // [lean] the answer to a project's settings, without the interface
+    Spec.make("trust", {
+      description: "Show the settings of this project that wait for a yes, and allow them",
+      globalFlags: ServerFlags,
+      params: {
+        hash: Flag.String("hash").pipe(
+          Flag.withDescription("Allow exactly the files with this hash, without a question"),
+          Flag.optional,
+        ),
+      },
+    }),
     Spec.make("reload", {
       description: "Reload configuration",
       globalFlags: ServerFlags,

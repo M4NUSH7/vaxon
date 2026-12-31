@@ -119,6 +119,7 @@ export const Plugin = define({
       complete: false,
     }
     const sources = yield* sourceWatches()
+    let scanned = false // [lean]
 
     function firstMissing(target: string): Effect.Effect<string | undefined> {
       const parent = path.dirname(target)
@@ -223,10 +224,17 @@ export const Plugin = define({
 
     const refresh = Effect.fn("ConfigSkillPlugin.refresh")(
       function* (file?: string) {
+        // [lean] files that changed after their yes stay out; the answer comes with `config.updated`
+        const view = yield* Config.view(config)
+        if (view.held && scanned) {
+          loaded.complete = false
+          return false
+        }
+        scanned = true
         // Without a changed file the rescan comes from config. The same sources are already loaded and
         // watched, so skip it unless the last rescan left a remote source unloaded.
         if (!file) {
-          const next = resolve(yield* config.entries())
+          const next = resolve(view.entries) // [lean] stock: config.entries()
           if (loaded.complete && isDeepStrictEqual(loaded.sources, next)) return false
           loaded.sources = next
         }

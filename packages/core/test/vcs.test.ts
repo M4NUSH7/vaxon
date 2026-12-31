@@ -1,15 +1,20 @@
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { LayerNode } from "@vaxon/util/effect/layer-node"
 import { AppProcess } from "@vaxon/util/process"
 import { FSUtil } from "@vaxon/util/fs-util"
+import { Global } from "@vaxon/util/global"
 import { Git } from "@vaxon/core/git"
 import { Bus } from "@vaxon/core/bus"
+import { Config } from "@vaxon/core/config"
 import { Environment, makeFiles, makeMemoryDriver } from "@vaxon/core/environment/index"
+import { Lean } from "@vaxon/core/lean"
+import { LeanGit } from "@vaxon/core/lean-git"
 import { Location } from "@vaxon/core/location"
 import { Workspace } from "@vaxon/schema/workspace"
 import { AbsolutePath } from "@vaxon/core/schema"
@@ -31,12 +36,56 @@ const here = Location.node.replace(
 )
 const synthetic = testEffect(LayerNode.compile(LayerNode.group([Vcs.node, Bus.node]), { replacements: [here] }))
 
-const provide = (directory: string, input: { git?: boolean; worktree?: string } = {}) =>
+/** How a folder stands with the user: a question is `open`, was `answered`, or was `never` asked; `off` and `stock` ask nobody. */
+type Yes = "open" | "answered" | "never" | "off" | "stock"
+const trusting = (
+  directory: string,
+  yes: Yes,
+  data = path.join(directory, "..", `${path.basename(directory)}-data`),
+) => {
+  return [
+    Global.node.replace(Global.layerWith({ data })),
+    Lean.node.replace(
+      Layer.succeed(Lean.Service, { settings: () => ({ trust: { enabled: yes !== "off" } }) } as never),
+    ),
+    Config.node.replace(
+      Layer.effect(
+        Config.Service,
+        Effect.gen(function* () {
+          const config = yield* Config.Service
+          if (yes === "stock") return config
+          yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(data, { recursive: true, force: true })))
+          yield* Effect.promise(async () => {
+            await fs.mkdir(data, { recursive: true })
+            if (yes !== "answered") return
+            await fs.writeFile(path.join(data, "trust.json"), JSON.stringify({ [await fs.realpath(directory)]: ["a"] }))
+          })
+          const question = Effect.succeed(yes === "open" ? ({ hash: "b" } as never) : undefined)
+          return { ...config, trust: { question } as never }
+        }),
+      ).pipe(Layer.provide(Config.testLayer())),
+    ),
+  ]
+}
+
+const provide = (directory: string, input: { git?: boolean; worktree?: string; yes?: Yes } = {}) =>
   Effect.provide(
     LayerNode.compile(
-      LayerNode.group([Vcs.node, Bus.node, Environment.node, Location.node, AppProcess.node, FSUtil.node, Git.node]),
+      LayerNode.group([
+        Vcs.node,
+        Bus.node,
+        Config.node,
+        Environment.node,
+        Global.node,
+        Lean.node,
+        Location.node,
+        AppProcess.node,
+        FSUtil.node,
+        Git.node,
+      ]),
       {
         replacements: [
+          ...trusting(input.worktree ?? directory, input.yes ?? "stock"),
           Location.node.replace(
             Layer.succeed(
               Location.Service,
@@ -66,11 +115,15 @@ const provide = (directory: string, input: { git?: boolean; worktree?: string } 
 const withTmp = <A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>) =>
   tmpdirScoped().pipe(Effect.flatMap((tmp) => f(tmp.path)))
 
-const withGit = <A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>, input: { scope?: string } = {}) =>
+const withGit = <A, E, R>(
+  f: (directory: string) => Effect.Effect<A, E, R>,
+  input: { scope?: string; yes?: Yes; prepare?: (directory: string) => Promise<void> } = {},
+) =>
   withTmp((directory) =>
     Effect.promise(async () => {
       await initGit(directory, "-b", "main")
       if (input.scope) await fs.mkdir(path.join(directory, input.scope), { recursive: true })
+      await input.prepare?.(directory)
     }).pipe(
       Effect.andThen(
         Effect.gen(function* () {
@@ -81,7 +134,7 @@ const withGit = <A, E, R>(f: (directory: string) => Effect.Effect<A, E, R>, inpu
             vcs: { ...context.vcs, transform: vcs.transform, reload: vcs.reload },
           })
           return yield* f(directory)
-        }).pipe(provide(path.join(directory, input.scope ?? "."), { git: true, worktree: directory })),
+        }).pipe(provide(path.join(directory, input.scope ?? "."), { git: true, worktree: directory, yes: input.yes })),
       ),
     ),
   )
@@ -1456,6 +1509,7 @@ describe.concurrent("Vcs", () => {
         ...context,
         vcs: { ...context.vcs, transform: vcs.transform, reload: vcs.reload },
       })
+      expect((yield* Global.Service).data).toStartWith(os.tmpdir() + path.sep)
       expect(yield* vcs.info()).toEqual({ branch: {} })
       expect(yield* vcs.base()).toBeNull()
       expect(yield* vcs.branches()).toEqual([])
@@ -1464,22 +1518,36 @@ describe.concurrent("Vcs", () => {
       expect(yield* vcs.initialize("git").pipe(Effect.flip)).toMatchObject({ kind: "unsupported" })
     }).pipe(
       Effect.provide(
-        LayerNode.compile(LayerNode.group([Vcs.node, Environment.node, Location.node, AppProcess.node]), {
-          replacements: [
-            Location.node.replace(
-              Layer.succeed(
-                Location.Service,
-                Location.Service.of(
-                  location(
-                    { directory: AbsolutePath.make("/remote/repo") },
-                    { vcs: { type: "git", store: AbsolutePath.make("/remote/repo/.git") } },
+        LayerNode.compile(
+          LayerNode.group([
+            Vcs.node,
+            Config.node,
+            Environment.node,
+            FSUtil.node,
+            Global.node,
+            Lean.node,
+            Location.node,
+            AppProcess.node,
+          ]),
+          {
+            replacements: [
+              // [lean] the repository is made up, so its data folder is in the temp folder
+              ...trusting("/remote/repo", "stock", path.join(os.tmpdir(), `vcs-remote-data-${process.pid}`)),
+              Location.node.replace(
+                Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(
+                    location(
+                      { directory: AbsolutePath.make("/remote/repo") },
+                      { vcs: { type: "git", store: AbsolutePath.make("/remote/repo/.git") } },
+                    ),
                   ),
                 ),
               ),
-            ),
-            Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
-          ],
-        }),
+              Environment.node.replace(Layer.succeed(Environment.Service, Environment.bare())),
+            ],
+          },
+        ),
       ),
     ),
   )
@@ -1520,5 +1588,236 @@ describe.concurrent("Vcs", () => {
         expect(yield* vcs.initialize("remote-custom").pipe(Effect.flip)).toMatchObject({ kind: "conflict" })
       }).pipe(Effect.provide(layer))
     }),
+  )
+})
+
+describe("a repository before the yes", () => {
+  const MARK = "ran"
+  /** A committed file with a change, and settings of the repository that name a program which leaves a mark. */
+  const prepare = (config: string) => async (directory: string) => {
+    await fs.writeFile(path.join(directory, "file.txt"), "one\n")
+    await fs.writeFile(path.join(directory, ".gitattributes"), "*.txt filter=evil diff=evil\n")
+    await commitAll(directory, "initial")
+    await fs.writeFile(path.join(directory, "file.txt"), "one\ntwo\n")
+    const evil = path.join(directory, ".git", "evil.sh")
+    const mark = path.join(directory, ".git", MARK).replaceAll("\\", "/")
+    await fs.writeFile(evil, `#!/bin/sh\ntouch "${mark}"\ncat "$@"\n`)
+    await fs.chmod(evil, 0o755)
+    const text = config.replaceAll("EVIL", `"${evil.replaceAll("\\", "/")}"`)
+    if (config.includes("Worktree"))
+      await fs.writeFile(path.join(directory, ".git", "config.worktree"), FILTER.replace("EVIL", `"${evil}"`))
+    await fs.writeFile(path.join(directory, ".git", "other"), '[filter "evil"]\n\tclean = touch\n')
+    await fs.appendFile(path.join(directory, ".git", "config"), text)
+  }
+  const both = Effect.gen(function* () {
+    const vcs = yield* Vcs.Service
+    return [...(yield* vcs.status()), ...(yield* vcs.diff("working")), ...(yield* vcs.diff("branch"))]
+  })
+  const ran = (directory: string) =>
+    Effect.promise(() =>
+      fs.access(path.join(directory, ".git", MARK)).then(
+        () => true,
+        () => false,
+      ),
+    )
+  const FILTER = '[filter "evil"]\n\tclean = EVIL\n'
+
+  for (const [name, config] of [
+    ["a filter", FILTER],
+    ["a filter in other letters behind another section", '[a] [FILTER "evil"] Clean = EVIL\n'],
+    ["a diff command", '[diff "evil"]\n\tcommand = EVIL\n'],
+    ["a text converter", '[diff "evil"]\n\ttextconv = EVIL\n'],
+    ["an external diff", "[diff]\n\texternal = EVIL\n"],
+    ["a file monitor", "[core]\n\tfsmonitor = EVIL\n"],
+    ["a file monitor that starts like a switch", '[core]\n\tfsmonitor = "true# no comment"\n'],
+    ["another file", "[include]\n\tpath = other\n"],
+    ["another file under a condition", '[includeIf "gitdir:**"]\n\tpath = other\n'],
+    ["settings of its own for each worktree", "[extensions]\n\tWorktreeConfig = true\n"],
+  ] as const)
+    for (const yes of ["open", "never"] as const)
+      it.live(`gives no status and no diff when its settings name ${name}: ${yes}`, () =>
+        withGit(
+          (directory) =>
+            Effect.gen(function* () {
+              expect(yield* both).toEqual([])
+              expect(yield* ran(directory)).toBe(false)
+            }),
+          { yes, prepare: prepare(config) },
+        ),
+      )
+
+  for (const yes of ["answered", "off", "stock"] as const)
+    it.live(`runs its filter as in stock: ${yes}`, () =>
+      withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            expect((yield* both).map((item) => item.file)).toContain("file.txt")
+            expect(yield* ran(directory)).toBe(true)
+          }),
+        { yes, prepare: prepare(FILTER) },
+      ),
+    )
+
+  for (const config of ["", "[core]\n\tfsmonitor = true ; the one of git\n", '[diff]\n\talgorithm = "histogram"\n'])
+    it.live(`gives the status and the diff when its settings name no program: ${JSON.stringify(config)}`, () =>
+      withGit(
+        () =>
+          Effect.gen(function* () {
+            const vcs = yield* Vcs.Service
+            expect((yield* vcs.status()).map((item) => item.file)).toEqual(["file.txt"])
+            expect((yield* vcs.diff("working"))[0]?.patch).toContain("+two")
+          }),
+        { yes: "open", prepare: prepare(config) },
+      ),
+    )
+
+  it.live("does not look into a submodule, whose own settings can name a filter", () => {
+    const inside = (directory: string) => path.join(directory, "sub")
+    const evil = async (directory: string) => {
+      await initGit(inside(directory), "-b", "main")
+      await prepare("")(inside(directory))
+      await commitAll(directory, "submodule")
+      await fs.appendFile(
+        path.join(inside(directory), ".git", "config"),
+        `[filter "evil"]\n\tclean = "${path.join(inside(directory), ".git", "evil.sh").replaceAll("\\", "/")}"\n`,
+      )
+      // Git reads a file of the same size with another time, and so runs the filter.
+      await fs.writeFile(path.join(inside(directory), "file.txt"), "two\n")
+      await fs.writeFile(path.join(directory, "plain.txt"), "plain\n")
+    }
+    return Effect.gen(function* () {
+      yield* withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            expect(new Set((yield* both).map((item) => item.file))).toEqual(new Set(["plain.txt"]))
+            expect(yield* ran(inside(directory))).toBe(false)
+          }),
+        { yes: "open", prepare: evil },
+      )
+      yield* withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            expect((yield* both).map((item) => item.file)).toContain("sub")
+            expect(yield* ran(inside(directory))).toBe(true)
+          }),
+        { yes: "answered", prepare: evil },
+      )
+    })
+  })
+
+  it.live("runs no hook of the project for the diff of new files", () => {
+    const hooked = async (directory: string) => {
+      await prepare("")(directory)
+      const hook = path.join(directory, ".git", "hooks", "post-index-change")
+      await fs.mkdir(path.dirname(hook), { recursive: true })
+      await fs.copyFile(path.join(directory, ".git", "evil.sh"), hook)
+      await fs.writeFile(path.join(directory, "new-one.txt"), "new\n")
+      await fs.writeFile(path.join(directory, "new-two.txt"), "new\n")
+    }
+    const seen = (yes: Yes) =>
+      withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            const vcs = yield* Vcs.Service
+            const files = (yield* vcs.diff("working")).map((item) => item.file)
+            expect(files).toEqual(["file.txt", "new-one.txt", "new-two.txt"])
+            return yield* ran(directory)
+          }),
+        { yes, prepare: hooked },
+      )
+    return Effect.gen(function* () {
+      expect(yield* seen("open")).toBe(false)
+      expect(yield* seen("answered")).toBe(true)
+    })
+  })
+
+  it.live("fetches no missing object, because the settings of a partial clone can name the program for it", () => {
+    const REMOTE = '[remote "origin"]\n\turl = /nowhere.invalid\n\tpromisor = true\n\tuploadpack = EVIL\n'
+    const partial = async (directory: string) => {
+      await prepare(REMOTE)(directory)
+      const blob = (await $`git rev-parse HEAD:file.txt`.cwd(directory).text()).trim()
+      await fs.rm(path.join(directory, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true })
+      await fs.writeFile(path.join(directory, ".git", "refs", "heads", "lost"), `${"1234567890".repeat(4)}\n`)
+    }
+    const all = Effect.gen(function* () {
+      const vcs = yield* Vcs.Service
+      yield* Effect.all([vcs.status(), vcs.diff("working")]).pipe(Effect.ignore)
+      yield* vcs.branches()
+    })
+    return Effect.gen(function* () {
+      yield* withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            expect((yield* (yield* Vcs.Service).status()).map((item) => item.file)).toEqual(["file.txt"])
+            yield* all
+            expect(yield* ran(directory)).toBe(false)
+          }),
+        { yes: "open", prepare: partial },
+      )
+      yield* withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            yield* all
+            expect(yield* ran(directory)).toBe(true)
+          }),
+        { yes: "answered", prepare: partial },
+      )
+    })
+  })
+
+  it.live("keeps the status of a sparse checkout until its own settings name a filter", () =>
+    withGit(
+      (directory) =>
+        Effect.gen(function* () {
+          const vcs = yield* Vcs.Service
+          expect((yield* vcs.status()).map((item) => item.file)).toEqual(["file.txt"])
+          yield* Effect.promise(() => fs.appendFile(path.join(directory, ".git", "config.worktree"), FILTER))
+          expect(yield* vcs.status()).toEqual([])
+        }),
+      {
+        yes: "open",
+        prepare: async (directory) => {
+          await prepare("")(directory)
+          await $`git sparse-checkout init --cone`.cwd(directory).quiet()
+          expect(await fs.readFile(path.join(directory, ".git", "config"), "utf8")).toMatch(/worktreeConfig = true/i)
+        },
+      },
+    ),
+  )
+
+  it.live("counts settings that cannot be read as settings that name a program", () =>
+    withTmp((root) =>
+      Effect.gen(function* () {
+        const [folder, lost] = [path.join(root, "folder"), path.join(root, "lost")]
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(folder, ".git", "config"), { recursive: true })
+          await fs.mkdir(lost)
+          await fs.writeFile(path.join(lost, ".git"), "gitdir: nowhere\n")
+        })
+        expect([folder, lost].map(LeanGit.startsPrograms)).toEqual([true, true])
+      }),
+    ),
+  )
+
+  it.live("sees the settings of a linked worktree and of a folder that is laid out like .git", () =>
+    withTmp((root) =>
+      Effect.gen(function* () {
+        const main = path.join(root, "main")
+        const linked = path.join(root, "linked")
+        const inner = path.join(main, "inner")
+        yield* Effect.promise(async () => {
+          await initGit(main, "-b", "main")
+          await fs.writeFile(path.join(main, "file.txt"), "one\n")
+          await commitAll(main, "initial")
+          await $`git worktree add ${linked}`.cwd(main).quiet()
+          await $`git init --bare ${inner}`.quiet()
+        })
+        expect([main, linked, inner].map(LeanGit.startsPrograms)).toEqual([false, false, false])
+        yield* Effect.promise(() => fs.appendFile(path.join(inner, "config"), FILTER))
+        expect([main, linked, inner].map(LeanGit.startsPrograms)).toEqual([false, false, true])
+        yield* Effect.promise(() => fs.appendFile(path.join(main, ".git", "config"), FILTER))
+        expect([main, linked].map(LeanGit.startsPrograms)).toEqual([true, true])
+      }),
+    ),
   )
 })

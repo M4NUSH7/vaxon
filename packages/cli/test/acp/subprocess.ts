@@ -46,6 +46,8 @@ type AcpProcess = {
 export async function createAcpFixture(
   options: {
     readonly respond?: (request: unknown) => string | Response | Promise<string | Response>
+    /** Settings beside those of the fake provider. */
+    readonly settings?: Readonly<Record<string, unknown>>
   } = {},
 ) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "vaxon-cli-acp-"))
@@ -71,7 +73,10 @@ export async function createAcpFixture(
       })
     },
   })
-  await Bun.write(path.join(config, "vaxon.json"), JSON.stringify(verifierConfig(`http://127.0.0.1:${llm.port}/v1`)))
+  await Bun.write(
+    path.join(config, "vaxon.json"),
+    JSON.stringify({ ...verifierConfig(`http://127.0.0.1:${llm.port}/v1`), ...options.settings }),
+  )
   await Bun.write(models, "{}")
 
   const processes = new Set<AcpProcess>()

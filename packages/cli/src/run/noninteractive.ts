@@ -12,6 +12,8 @@ import {
   type SessionMessageIdle,
   type SessionMessageInfo,
 } from "@vaxon/client/promise"
+import { LeanAnswered } from "@vaxon/lean/answered"
+import { LeanChecksRpc } from "@vaxon/lean/checks/rpc"
 import { SessionMessage } from "@vaxon/schema/session-message"
 import { EOL } from "node:os"
 import { toolOutputText, type MiniToolPart } from "@vaxon/tui/mini/tool"
@@ -38,6 +40,8 @@ type Input = {
   renderToolError: (part: SessionMessageAssistantTool) => Promise<void>
   /** How long an undelivered inbox item may wait for its wake to start before the run stops waiting on it. */
   inboxGrace?: number
+  // [lean] read once the turn has settled; absent or not known counts as off
+  checks?: () => boolean
 }
 
 type Event = EventSubscribeOutput
@@ -82,6 +86,8 @@ export async function runNonInteractivePrompt(input: Input) {
     admission: undefined as Promise<{ time: { created: number } }> | undefined,
     failure: undefined as RunError | undefined,
     outcomes: [] as Outcome[],
+    // [lean] the result of the project's checks, as the line that ends the run
+    receipt: undefined as string | undefined,
     // Sessions in this run's tree that own jobs; an execution ending in one can change background state.
     jobSessions: new Set([input.sessionID]),
     ended: deferred(),
@@ -110,12 +116,16 @@ export async function runNonInteractivePrompt(input: Input) {
           `permission requested: ${request.action} (${request.resources.join(", ")}); auto-rejecting`,
       )
     await input.client.permission
-      .reply({
-        sessionID: request.sessionID,
-        requestID: request.id,
-        decision: approve ? "once" : "reject",
-        ...(approve ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
-      })
+      .reply(
+        {
+          sessionID: request.sessionID,
+          requestID: request.id,
+          decision: approve ? "once" : "reject",
+          ...(approve ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
+        },
+        // [lean] nobody saw the question, so the log must not call this the user's approval
+        ...(approve ? [{ headers: LeanAnswered.headers() }] : []),
+      )
       .catch(() => {})
   }
 
@@ -181,6 +191,11 @@ export async function runNonInteractivePrompt(input: Input) {
         }
       }
       if (sessionID !== input.sessionID) continue
+      // [lean] not one of the engine's own events, so its type is not in their list
+      if ((event.type as string) === LeanChecksRpc.RECEIPT) {
+        if (state.promoted) state.receipt = (event.data as unknown as { line: string }).line
+        continue
+      }
       if (event.type === "session.inbox.delivered" && event.data.inboxID === messageID) state.promoted = true
       // A busy period that ends before this prompt is delivered leaves the prompt queued for good.
       if (terminal && !state.promoted && terminal.error) state.failure ??= terminal.error
@@ -334,9 +349,23 @@ export async function runNonInteractivePrompt(input: Input) {
     state.phase = "settled"
     await render.reconcile(settled.messages)
     const error = finalError(settled, state)
-    if (!error) return
-    process.exitCode = 1
-    render.error(error)
+    if (error) {
+      process.exitCode = 1
+      render.error(error)
+    }
+    // [lean] the wait can return before the last events; the receipt comes before the one that ends the turn
+    if (input.checks?.()) {
+      const ends = Math.max(1, settled.messages.filter((message) => message.type === "idle").length)
+      const deadline = Date.now() + 500
+      while (state.outcomes.length < ends && Date.now() < deadline) {
+        const ended = state.ended.promise
+        // Still the same promise once it has settled: the stream failed, so pause instead of spinning.
+        if ((await within(ended, 100)) && ended === state.ended.promise)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
+    // [lean] to the error output, so that the answer stays as it is
+    if (state.receipt) UI.println(state.receipt)
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})

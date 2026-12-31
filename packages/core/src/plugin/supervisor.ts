@@ -1,7 +1,7 @@
 export * as PluginSupervisor from "./supervisor.js"
 
 import { Event } from "@vaxon/schema/config"
-import { Cause, Effect, Layer, Queue, Stream } from "effect"
+import { Cause, Effect, Exit, Layer, Queue, Stream } from "effect"
 import { ConfigPluginSource } from "../config/plugin/source.js"
 import { makeLocationNode } from "@vaxon/util/effect/app-node"
 import { Bus } from "../bus.js"
@@ -14,13 +14,17 @@ import { SdkPlugins } from "./sdk.js"
 import { PluginUpdate } from "./update.js"
 import { Watcher } from "../filesystem/watcher.js"
 
+type Modules = Effect.Success<ReturnType<typeof PluginModule.make>>
+type Installed = Exit.Exit<Effect.Success<ReturnType<Modules["load"]>>, Effect.Error<ReturnType<Modules["load"]>>>
+
 const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
-  modules: Effect.Success<ReturnType<typeof PluginModule.make>>,
+  modules: Modules,
   pre: readonly Plugin.Generation[],
   post: readonly Plugin.Generation[],
   operations: readonly ConfigPluginSource.Operation[],
   install: boolean,
   running: ReadonlyMap<string, Plugin.Generation>,
+  installed: ReadonlyMap<string, Installed> = new Map(), // [lean] packages that this activation installed already
 ) {
   const matches = (selector: string, target: string) =>
     selector === "*" || (selector.endsWith(".*") ? target.startsWith(selector.slice(0, -1)) : selector === target)
@@ -51,7 +55,9 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       continue
     }
 
-    const plugin = yield* modules.load(operation, { install }).pipe(
+    // [lean] stock: always loads
+    const loaded = installed.get(JSON.stringify(operation)) ?? modules.load(operation, { install })
+    const plugin = yield* loaded.pipe(
       Effect.catchCause((cause) => {
         const ref = `err_${crypto.randomUUID().slice(0, 8)}`
         const error = Cause.squash(cause)
@@ -167,8 +173,15 @@ export const layer = Layer.effectDiscard(
           resolved.failures.map((failure) => ({ ...failure, source: source(failure.source) })),
         )
       yield* apply(immediate)
+      // [lean] stock resolves everything again and installs meanwhile; local files that changed by then need a new check
+      const before = running
+      running = immediate.packages
+      const installed = new Map<string, Installed>()
+      for (const operation of operations)
+        if (operation.type === "add" && immediate.pending.includes(operation.target))
+          installed.set(JSON.stringify(operation), yield* Effect.exit(modules.load(operation, { install: true })))
       const resolved = immediate.pending.length
-        ? yield* resolve(modules, pre, post, operations, true, running)
+        ? yield* resolve(modules, pre, post, yield* sources.operations(), false, before, installed)
         : immediate
       if (resolved !== immediate) yield* apply(resolved)
       running = resolved.packages

@@ -21,6 +21,8 @@ export interface Options {
   readonly blocked?: ReadonlyArray<string>
   /** Module loaded into the server before it starts, to put a stand-in in a feature's place. */
   readonly preload?: string
+  /** Project settings load without a question unless this is true, so that a test can simply write them. */
+  readonly trust?: boolean
   /** `home` of a tool that has ended, to start again with everything it kept. */
   readonly home?: string
 }
@@ -53,7 +55,14 @@ export async function start(options: Options = {}): Promise<Tool> {
   await mkdir(project, { recursive: true })
   await mkdir(path.join(home, "tmp"), { recursive: true })
   const block = await TestBlock.start(home)
-  const env = { ...environment(home), ...block.env, VAXON_PASSWORD: password, ...options.env }
+  const env = {
+    ...environment(home),
+    ...block.env,
+    VAXON_PASSWORD: password,
+    // Not in the settings file: a test may bring its own and compare its text.
+    ...(options.trust ? {} : { VAXON_CONFIG_CONTENT: '{"lean":{"trust":{"enabled":false}}}' }),
+    ...options.env,
+  }
   const config = path.join(home, ".config/vaxon")
   await Bun.write(path.join(config, "vaxon.jsonc"), JSON.stringify(options.settings ?? {}, null, 2))
   for (const [file, text] of Object.entries(options.userFiles ?? {})) await Bun.write(path.join(config, file), text)
@@ -127,7 +136,8 @@ export async function start(options: Options = {}): Promise<Tool> {
     run: async (args) => {
       const run = Bun.spawn([...command(block), ...args], {
         cwd: project,
-        env,
+        // A server that the command starts itself gets no flags from here: without these it sees the real network.
+        env: { ...env, BUN_OPTIONS: inherited(flags(block)) },
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -149,14 +159,28 @@ export async function start(options: Options = {}): Promise<Tool> {
 function command(block: TestBlock.Block, preload?: string) {
   return [
     process.execPath,
-    // Bun resolves the package's own preload from the project, finds no node_modules there and downloads it.
-    "--no-install",
-    ...block.args,
-    `--preload=${Bun.resolveSync("@opentui/solid/preload", cli)}`,
+    ...flags(block),
     ...(preload ? [`--preload=${preload}`] : []),
     "run",
     path.join(cli, "src/index.ts"),
   ]
+}
+
+function flags(block: TestBlock.Block) {
+  return [
+    // Bun resolves the package's own preload from the project, finds no node_modules there and downloads it.
+    "--no-install",
+    ...block.args,
+    `--preload=${Bun.resolveSync("@opentui/solid/preload", cli)}`,
+  ]
+}
+
+/** Bun splits this text at spaces and reads a backslash as an escape. */
+function inherited(args: readonly string[]) {
+  return args
+    .map((arg) => arg.replaceAll("\\", "/"))
+    .map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg))
+    .join(" ")
 }
 
 /** Only what a process needs to start: no key and no setting of the caller gets in. */
