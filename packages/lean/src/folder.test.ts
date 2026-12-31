@@ -313,3 +313,44 @@ test("two programs that adopt a folder at the same time agree on one id", async 
   expect(readdirSync(known).filter((name) => !name.endsWith(".lock"))).toEqual([id])
   expect(it.moved()).toEqual([])
 })
+
+test("a file beside a database that git tracks moves the database aside", () => {
+  for (const side of ["-wal", "-journal"]) {
+    const it = start()
+    it.make().prepare()
+    it.put("memory.db", "own facts")
+    it.put(`memory.db${side}`, "brought")
+    it.git("init", "-q")
+    it.git("add", "-f", `.lean/memory.db${side}`)
+    it.make().owned("memory.db", ({ file }) => expect(readFileSync(file, "utf8")).toBe(""))
+    const moved = readdirSync(it.folders.lean)
+      .filter((name) => name.startsWith("memory.db.unknown-"))
+      .toSorted()
+    expect(moved.map((name) => readFileSync(path.join(it.folders.lean, name), "utf8"))).toEqual([
+      "own facts",
+      "brought",
+    ])
+    expect(it.lines).toHaveLength(1)
+    expect(it.lines[0]).toContain("was not made by this tool")
+    expect(it.lines[0]).toContain(moved[0]!)
+  }
+})
+
+test("a file beside a database that git does not track, or cannot tell of, stays", () => {
+  for (const repository of [
+    () => {},
+    (it: ReturnType<typeof start>) => it.git("init", "-q"),
+    (it: ReturnType<typeof start>) => writeFileSync(path.join(it.folders.project, ".git"), "broken"),
+  ]) {
+    const it = start()
+    it.make().prepare()
+    it.put("memory.db", "own facts")
+    for (const side of ["-wal", "-journal"]) it.put(`memory.db${side}`, "own")
+    repository(it)
+    it.make().owned("memory.db", ({ file }) => {
+      for (const side of ["-wal", "-journal"]) expect(readFileSync(file + side, "utf8")).toBe("own")
+      expect(readFileSync(file, "utf8")).toBe("own facts")
+    })
+    expect(it.lines).toEqual([])
+  }
+})

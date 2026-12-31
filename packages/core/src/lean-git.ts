@@ -6,6 +6,7 @@ import { LeanKeyRule } from "@vaxon/lean/keys/rule"
 import type { LeanRuntime } from "@vaxon/lean/runtime"
 import { LeanTrust } from "@vaxon/lean/trust/index"
 import { FSUtil } from "@vaxon/util/fs-util"
+import { Hash } from "@vaxon/util/hash"
 import { Global } from "@vaxon/util/global"
 import { Context, Effect } from "effect"
 import { parse, type ParseError } from "jsonc-parser"
@@ -115,7 +116,7 @@ export const asks = Effect.fn("LeanGit.asks")(function* (config: string) {
 /** Whether a project has no yes: a question is open, or nobody ever asked, as for one without settings of its own. */
 export const waiting = Effect.fn("LeanGit.waiting")(function* (
   lean: Pick<LeanRuntime.Runtime, "settings">,
-  trust: Pick<LeanTrust.Trust, "question"> | undefined,
+  trust: (Pick<LeanTrust.Trust, "question"> & Partial<Pick<LeanTrust.Trust, "allow">>) | undefined,
   project: { readonly directory: string; readonly canonical: string },
 ) {
   // Without this part nobody asks for a yes, as in stock.
@@ -124,17 +125,76 @@ export const waiting = Effect.fn("LeanGit.waiting")(function* (
   const fs = yield* FSUtil.Service
   const { data } = yield* Global.Service
   const answers: unknown = attempt(() => JSON.parse(readFileSync(path.join(data, "trust.json"), "utf8")))
-  const answered = (directory: string) => {
-    if (typeof answers !== "object" || answers === null) return false
-    const given: unknown = Object.entries(answers).find(([name]) => name === directory)?.[1]
-    return Array.isArray(given) && given.length > 0
+  const given = (directory: string): readonly unknown[] => {
+    if (typeof answers !== "object" || answers === null) return []
+    const found: unknown = Object.entries(answers).find(([name]) => name === directory)?.[1]
+    return Array.isArray(found) ? found : []
   }
   const directory = yield* fs.resolve(project.directory)
-  if (answered(directory)) return false
   // A worktree in the tool's own folder has the answer of the project it was made from.
   const made = FSUtil.contains(yield* fs.resolve(path.join(data, "worktree")), directory)
-  return !(made && answered(yield* fs.resolve(project.canonical)))
+  const all = [...given(directory), ...(made ? given(yield* fs.resolve(project.canonical)) : [])]
+  if (!all.length) return true
+  // A yes that was only ever about programs covers those lines, and no program that came later.
+  if (!all.every((hash) => String(hash).startsWith(PROGRAMS))) return false
+  const named = programs(project.directory)
+  if (!named.length || all.includes(programsHash(named))) return false
+  // Nobody watches .git/config: reading everything again is what brings the new question up.
+  yield* trust.allow?.("") ?? Effect.void
+  return true
 })
+
+/** A line of `.git/config` that names a program which the barrier keeps from running. */
+export interface Program {
+  readonly setting: string
+  readonly value: string
+}
+
+const PROGRAMS = "git-"
+const NAMES_PROGRAM =
+  /^(?:filter\..*\.(?:clean|smudge|process)|diff\..*\.(?:command|textconv)|diff\.external|core\.fsmonitor)$/
+/** A plain on or off means the file monitor of git itself. */
+const PLAIN = /^(?:(?:true|false|yes|no|on|off|[01])|"(?:true|false|yes|no|on|off|[01])")?[ \t]*(?:[#;]|$)/i
+
+/** The hash of a yes to exactly these lines. */
+export const programsHash = (named: readonly Program[]) =>
+  PROGRAMS + Hash.sha256(JSON.stringify(named.map((item) => [item.setting, item.value]).toSorted()))
+
+/** The programs that the own config of the repository in this folder names; an unreadable one names none. */
+export function programs(directory: string): readonly Program[] {
+  const text = attempt(() => {
+    const dot = path.join(directory, ".git")
+    const stat = statSync(dot, { throwIfNoEntry: false })
+    return stat && configs(stat.isDirectory() ? dot : (linked(directory, dot) ?? dot))
+  })
+  let section = ""
+  return (text ?? "")
+    .replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, "$1")
+    .split("\n")
+    .flatMap((line) => {
+      const head = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:\\.|[^"\\])*)")?\s*\]/.exec(line)
+      if (head) section = head[1]!.toLowerCase() + (head[2] === undefined ? "" : `.${head[2]}`)
+      const entry = /^\s*([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*?)\s*$/.exec(head ? line.slice(head[0].length) : line)
+      if (!entry) return []
+      const setting = `${section}.${entry[1]!.toLowerCase()}`
+      const value = entry[2]!
+      if (!value || !NAMES_PROGRAM.test(setting) || (setting === "core.fsmonitor" && PLAIN.test(value))) return []
+      return [{ setting, value }]
+    })
+}
+
+/** Git takes the path of a `.git` file as it is, up to the end of the line. */
+function linked(root: string, dot: string) {
+  const target = /^gitdir: ([^]*?)[\r\n]*$/.exec(readFileSync(dot, "utf8"))?.[1]
+  return target === undefined ? undefined : path.resolve(root, target)
+}
+
+/** The text of the config files that git reads for this `.git`. */
+function configs(store: string) {
+  const shared = file(path.join(store, "commondir"))?.replace(/[\r\n]+$/, "")
+  const main = path.join(shared === undefined ? store : path.resolve(store, shared), "config")
+  return [main, path.join(store, "config.worktree")].map((item) => file(item) ?? "").join("\n")
+}
 
 /** Whether the repository around a folder can name a program for git to start; only text is read, and unreadable means yes. */
 export function startsPrograms(cwd: string) {
@@ -142,9 +202,7 @@ export function startsPrograms(cwd: string) {
     try {
       const dot = path.join(root, ".git")
       const stat = statSync(dot, { throwIfNoEntry: false })
-      // Git takes the path as it is, up to the end of the line.
-      const linked = stat?.isFile() ? /^gitdir: ([^]*?)[\r\n]*$/.exec(readFileSync(dot, "utf8"))?.[1] : undefined
-      const store = linked === undefined ? dot : path.resolve(root, linked)
+      const store = (stat?.isFile() ? linked(root, dot) : undefined) ?? dot
       if (stat && ((!stat.isDirectory() && !present(path.join(store, "HEAD"))) || namesProgram(store))) return true
       if (stat && present(path.join(store, "HEAD"))) return false
       // Git also takes a folder that is laid out like the inside of `.git`.
@@ -158,9 +216,7 @@ export function startsPrograms(cwd: string) {
 
 /** Whether the config that git reads for this `.git` has a part that names a program, or that leads to another file. */
 function namesProgram(store: string) {
-  const shared = file(path.join(store, "commondir"))?.replace(/[\r\n]+$/, "")
-  const main = path.join(shared === undefined ? store : path.resolve(store, shared), "config")
-  const text = [main, path.join(store, "config.worktree")].map((item) => file(item) ?? "").join("\n")
+  const text = configs(store)
   return (
     /\[(?:filter|include|includeif)\b/i.test(text) ||
     (/\[diff\b/i.test(text) && /\b(?:command|textconv|external)\b/i.test(text)) ||

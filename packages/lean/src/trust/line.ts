@@ -85,15 +85,27 @@ export function list(question: LeanTrust.Question): string {
   const part = (title: string, lines: readonly string[]) =>
     lines.length ? [title, ...lines.map((line) => `  ${line}`), ""] : []
   return [
-    question.changed ? "This project's settings changed" : "Trust this project's settings?",
+    question.programs
+      ? "Trust the programs of this repository?"
+      : question.changed
+        ? "This project's settings changed"
+        : "Trust this project's settings?",
     LeanTrust.clean(question.project),
     "",
     ...part("What they start or change", question.starts),
     ...part("Files", question.files),
-    question.changed
-      ? "Until you say yes, the settings you allowed before stay in force and new ones do not load."
-      : "Until you say yes, none of this loads, plugins and themes for the interface included.",
-    "Not checked: packages that the tool downloads or that lie next to a plugin outside .vaxon, code that these files import from elsewhere, and files outside the project that a pattern in the settings covers.",
+    ...(question.programs
+      ? [
+          "Until you say yes, these programs are not started, and what needs them, such as the status, stays empty.",
+          "Not checked: what these programs themselves read and start.",
+        ]
+      : [
+          question.changed
+            ? "Until you say yes, the settings you allowed before stay in force and new ones do not load."
+            : "Until you say yes, none of this loads, plugins and themes for the interface included.",
+          `Not checked: packages that the tool downloads or that lie next to a plugin outside .vaxon, code that these files import from elsewhere, and files outside the project that a pattern in the settings covers. ${LeanTrust.NETWORK}`,
+        ]),
+    ...(question.hash === LeanTrust.UNCHECKED ? [] : [LeanTrust.AFTER_YES]),
     "",
     `Hash: ${question.hash}`,
   ].join("\n")

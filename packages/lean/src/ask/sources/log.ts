@@ -3,12 +3,13 @@ export * as LeanAskLog from "./log.js"
 import { Effect } from "effect"
 import type { Lean } from "../../lean.js"
 import type { Line } from "../../lines.js"
+import { type Caller, LeanAskAccess } from "../access.js"
 import type { Access, Source } from "../source.js"
 import { LeanAskFiles } from "./files.js"
 
 const SESSIONS = 50
 
-export const log = (lean: Pick<Lean, "services">, access: Access): Source => ({
+export const log = (lean: Pick<Lean, "services" | "ctx">, access: Access): Source => ({
   name: "log",
   holds: "what happened in earlier and current sessions: messages, tool calls, failures, checks, decisions and cost",
   find: (queries, path) =>
@@ -22,6 +23,12 @@ export const log = (lean: Pick<Lean, "services">, access: Access): Source => ({
       if (wanted.length === 0 && named.length === 0)
         return { passages: [], notSearched: [`log: ${LeanAskFiles.NO_WORDS}`] }
 
+      const memory = yield* LeanAskAccess.remembers(lean, {
+        sessionID: access.session as Caller["sessionID"],
+        agent: access.agent as Caller["agent"],
+      })
+      // Counted whatever was asked, so that the number says nothing about their words.
+      let held = 0
       const chosen = (named.length > 0 ? named : all).slice(0, SESSIONS)
       const left = (named.length > 0 ? named : all).length - chosen.length
       const notSearched: string[] = []
@@ -32,7 +39,10 @@ export const log = (lean: Pick<Lean, "services">, access: Access): Source => ({
           notSearched.push(`log:${session.id}: ${LeanAskFiles.REFUSED}`)
           continue
         }
-        for (const line of yield* service.lines(session.id)) {
+        for (const found of yield* service.lines(session.id)) {
+          const line = memory ? found : withoutMemory(found)
+          if (line !== found) held++
+          if (!line) continue
           // The call that asks holds every word of the question and never the answer.
           if (line.kind === "tool" && line.name === "ask" && line.status === "running") continue
           const { text, note } = yield* shown(line, access)
@@ -49,9 +59,28 @@ export const log = (lean: Pick<Lean, "services">, access: Access): Source => ({
         }
       }
       if (left > 0) notSearched.push(`log: ${left} older sessions`)
+      if (held > 0) notSearched.push(`log: ${held} lines with what the memory said: this agent has no memory`)
       return { passages: LeanAskFiles.best(hits), notSearched }
     }),
 })
+
+/** An answer of `ask` that may come from the memory: a place in it or in the log, or a middle that was cut away. */
+const FROM_MEMORY = /^(?:memory|log):\S+:\d+(?:-\d+)?$|^\[\.\.\.\]$/m
+
+/** The line about facts that a message of the user may get. */
+const HINT = /\n*^Memory already holds: .* Read with ask refs \[[^\]\n]*\]\.$/gm
+
+// [SOT:policy:ask-log-memory] a line as an agent without memory may see it; nothing when all of it is the memory's
+function withoutMemory(line: Line): Line | undefined {
+  if (line.kind === "memory") return
+  if (line.kind === "user") {
+    const text = line.text.replace(HINT, "")
+    return text === line.text ? line : { ...line, text }
+  }
+  if (line.kind !== "tool") return line
+  if (line.name === "memory" || (line.name === "ask" && FROM_MEMORY.test(line.output ?? ""))) return
+  return line
+}
 
 /** Tools whose input holds the text of a file. */
 const WRITERS: readonly string[] = ["write", "edit", "patch"]

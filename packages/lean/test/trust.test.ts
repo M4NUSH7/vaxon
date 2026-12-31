@@ -451,3 +451,161 @@ async function folder() {
   open.push(() => rm(made, { recursive: true, force: true }))
   return made
 }
+
+const LOOSE = {
+  limits: { session: { minutes: 600 }, agent: { minutes: 90 } },
+  checks: { mode: "off", quick: ["true"], full: [], timeout_minutes: 60, warn_weakened_tests: false },
+  router: { risk_paths: ["nothing/**"] },
+  log: { enabled: false },
+  memory: { reach: "global" },
+}
+const MINE = {
+  limits: { session: { minutes: 60 }, agent: { minutes: 10 } },
+  checks: { mode: "return", quick: ["bun quick"], full: ["bun full"], timeout_minutes: 5 },
+  router: { risk_paths: ["vault/**"] },
+  log: { enabled: true },
+}
+const rule = (action: string, effect: "allow" | "ask" | "deny") => ({ action, resource: "*", effect })
+const loosened = (project: unknown, mine: unknown = MINE) =>
+  LeanTrust.describe("/work", {
+    files: [],
+    user: [{ lean: mine as never, permissions: [rule("read", "allow"), rule("shell", "ask")] }],
+    documents: [{ info: project as never }],
+  })
+
+test("the question names each setting of the project that loosens what the user set", () => {
+  const agents = { theirs: { permissions: [rule("shell", "allow"), rule("edit", "deny"), rule("read", "allow")] } }
+  expect(loosened({ lean: LOOSE, agents })).toEqual([
+    "Runs the check true",
+    "Permission of the agent theirs: allow shell *",
+    "Raises your time limit of a session from 60 to 600 minutes",
+    "Raises your time limit of an agent from 10 to 90 minutes",
+    "Raises your time limit of a check from 5 to 60 minutes",
+    "Switches your checks off",
+    "Replaces or removes your quick checks",
+    "Replaces or removes your full checks",
+    "Switches off your warning about weakened tests",
+    "Replaces your router.risk_paths",
+    "Switches your log off",
+    "Sets your memory.reach to global",
+    "Agents: theirs",
+    "Other settings: lean",
+  ])
+})
+
+test("what tightens the user's settings or is equal to them is not named", () => {
+  const same = { ...MINE, memory: { reach: "project" } }
+  expect(loosened({ lean: same })).toEqual([
+    "Runs the check bun quick",
+    "Runs the check bun full",
+    "Other settings: lean",
+  ])
+  const tighter = {
+    limits: { session: { minutes: 30 } },
+    checks: { quick: ["bun quick", "bun more"], timeout_minutes: 1 },
+    router: { risk_paths: ["vault/**", "keys/**"] },
+  }
+  expect(loosened({ lean: tighter })).toEqual([
+    "Runs the check bun quick",
+    "Runs the check bun more",
+    "Other settings: lean",
+  ])
+  expect(loosened({ lean: { checks: { mode: "report" } } })).toContain(
+    "Only reports your checks, which you set to send the work back",
+  )
+})
+
+test("the list in a terminal has the sentence about network paths", () => {
+  const question = { hash: "one", project: "/work", files: [], starts: [], changed: false }
+  expect(LeanTrustLine.list(question)).toContain(
+    "What the settings name on a network path is not opened before your yes and not checked.",
+  )
+})
+
+test("a repository that names a program gets a question, and the yes covers exactly those lines", async () => {
+  const provider = fake()
+  const first = await start(provider, { files: { "tracked.txt": "one\n", ".gitattributes": "*.txt filter=made\n" } })
+  await first.tool.end()
+  const { home, project } = first.tool
+  const mark = path.join(await folder(), "mark")
+  const git = async (...args: string[]) => {
+    const run = Bun.spawn(
+      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
+      { cwd: project, stdout: "ignore", stderr: "ignore" },
+    )
+    expect(await run.exited).toBe(0)
+  }
+  await git("init")
+  await git("add", ".")
+  await git("commit", "-m", "first")
+  await Bun.write(path.join(project, ".git/hooks/post-index-change"), "#!/bin/sh\n", { mode: 0o755 })
+
+  // Hooks alone are never a reason to ask.
+  const hooks = await start(provider, { home })
+  expect(await hooks.question()).toBeNull()
+  await hooks.tool.end()
+
+  const program = (name: string) => `sh -c 'echo ${name} >> "${mark.replaceAll("\\", "/")}"; cat'`
+  await git("config", "filter.made.clean", program("made"))
+  await Bun.write(path.join(project, "tracked.txt"), "two\n")
+  const { tool, rpc, question } = await start(provider, { home })
+  const headers = { authorization: `Basic ${btoa(`vaxon:${tool.password}`)}` }
+  const status = async () =>
+    (await tool.api("GET", `/api/vcs/status?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data as unknown[]
+
+  const asked = await question()
+  expect(asked).toMatchObject({ programs: true, files: [".git/config"], changed: false })
+  // The line is shown as git wrote it, with its quotes.
+  expect(asked.starts).toEqual([expect.stringMatching(/^Runs filter\.made\.clean of \.git\/config: .*echo made/)])
+  expect(await status()).toEqual([])
+  expect(await text(mark)).toBe("")
+  const line = await LeanTrustLine.read({ url: tool.url, headers }, project, AbortSignal.timeout(20_000))
+  expect(line).toContain(".git/config")
+  expect(line).toContain("vaxon trust")
+  expect(line).not.toContain("\n")
+
+  expect(await rpc("allow", { hash: asked.hash })).toEqual({ allowed: true })
+  expect(await question()).toBeNull()
+  expect((await status()).length).toBeGreaterThan(0)
+  expect(await text(mark)).toContain("made")
+
+  await git("config", "filter.made.smudge", program("later"))
+  await git("config", "filter.made.clean", program("other"))
+  await rm(mark)
+  await Bun.write(path.join(project, "tracked.txt"), "three\n")
+  // Before anything had the files read again, the new program is held back and the question appears.
+  expect(await status()).toEqual([])
+  expect(await text(mark)).toBe("")
+  const again = await until<any>(question, Boolean)
+  expect(again.hash).not.toBe(asked.hash)
+  expect(again.starts).toHaveLength(2)
+})
+
+const AFTER =
+  "After a yes git works here as usual: hooks, submodules and any other program that this repository names can run too."
+
+test("both kinds of question say in the terminal what a yes allows", () => {
+  const question = { hash: "one", project: "/work", files: [], starts: [], changed: false }
+  expect(LeanTrustLine.list(question)).toContain(AFTER)
+  expect(LeanTrustLine.list({ ...question, changed: true })).toContain(AFTER)
+  expect(LeanTrustLine.list({ ...question, programs: true })).toContain(AFTER)
+  expect(LeanTrustLine.list({ ...question, hash: LeanTrust.UNCHECKED })).not.toContain(AFTER)
+})
+
+test("`vaxon trust` prints a long command whole", async () => {
+  const provider = fake()
+  const command = `run ${"x".repeat(490)} lastword-zebra`
+  const { tool } = await start(provider, {
+    files: { "vaxon.jsonc": JSON.stringify({ lean: { checks: { quick: [command, "short one"] } } }) },
+  })
+  const shown = await tool.run(["trust", "--server", tool.url])
+  expect(shown.text).toContain(`  Runs the check ${command}\n`)
+  expect(shown.text).toContain("  Runs the check short one\n")
+})
+
+test("a project with too many files gets the reason without a screen, not the advice to trust it", () => {
+  const line = LeanTrust.notice({ hash: LeanTrust.UNCHECKED, project: "/work", changed: false })
+  expect(line).toContain("This project has too many files to check, so its settings cannot be allowed.")
+  expect(line).not.toContain("vaxon trust")
+  expect(line).not.toContain("\n")
+})

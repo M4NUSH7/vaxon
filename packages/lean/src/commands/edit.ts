@@ -1,5 +1,6 @@
 export * as LeanEdit from "./edit.js"
 
+import { isAbsolute, relative, sep } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { LeanPick } from "../pick.js"
 import { LeanRpc } from "../rpc.js"
@@ -149,12 +150,25 @@ export async function release(tui: Tui, sessionID: string) {
     )
 }
 
-/** What the user's own file has at a path, or the built-in value. Nothing when the engine did not answer. */
-async function own(tui: Tui, path: readonly string[]): Promise<{ readonly value: unknown } | undefined> {
+interface Own {
+  readonly value: unknown
+  readonly problems: readonly string[]
+  /** The folder of the project, which can lie above the open one. */
+  readonly folder?: string
+}
+
+/** What the user's own file has at a path, or the built-in value, and the refused values. Nothing when the engine did not answer. */
+async function own(tui: Tui, path: readonly string[]): Promise<Own | undefined> {
   const { client, ui } = tui.context
   try {
-    const answer = await client.rpc(LeanRpc.Definition).settings({}, here(tui))
-    return { value: at(answer.own, path) ?? at(DEFAULTS, path) }
+    const [answer, folder] = await Promise.all([
+      client.rpc(LeanRpc.Definition).settings({}, here(tui)),
+      client.location.get(here(tui)).then(
+        (location) => location.project.directory,
+        () => undefined,
+      ),
+    ])
+    return { value: at(answer.own, path) ?? at(DEFAULTS, path), problems: answer.problems, folder }
   } catch (error) {
     ui.toast.show({ variant: "error", message: `The list was not opened: ${message(error)}`, duration: 10_000 })
     return undefined
@@ -166,9 +180,32 @@ const isText = (value: unknown) => typeof value === "string"
 /** The texts of a list; what is no text cannot be shown and is not kept. */
 const textsOf = (value: unknown): readonly string[] => (Array.isArray(value) ? value.filter(isText) : [])
 
+const inside = (folder: string, file: string) => {
+  const step = relative(folder, file)
+  return step !== ".." && !step.startsWith(`..${sep}`) && !isAbsolute(step)
+}
+
+/** Whether a refused line names this setting and comes from a file outside the project. */
+const refused = (path: readonly string[], { problems, folder }: Own) => {
+  const setting = `lean.${path.join(".")}`
+  return problems.some((line) => {
+    const start = line.indexOf(setting)
+    if (start < 0) return false
+    const next = line[start + setting.length]
+    if (next !== ":" && next !== ".") return false
+    if (line.startsWith("lean.")) return true
+    const cut = line.indexOf(": lean.")
+    return cut < 0 || (folder !== undefined && !inside(folder, line.slice(0, cut)))
+  })
+}
+
 /** The title, which says so when the values in force here are not the user's own. */
-const named = (tui: Tui, title: string, path: readonly string[], mine: unknown, empty: unknown) =>
-  isDeepStrictEqual(at(tui.settings(), path) ?? empty, mine) ? title : `${title} (this project uses its own list)`
+const named = (tui: Tui, title: string, path: readonly string[], mine: unknown, empty: unknown, own: Own) =>
+  isDeepStrictEqual(at(tui.settings(), path) ?? empty, mine)
+    ? title
+    : refused(path, own)
+      ? `${title} (a value of yours was refused)`
+      : `${title} (this project uses its own list)`
 
 interface List {
   readonly title: string
@@ -188,7 +225,7 @@ const list =
     const state = { entries: textsOf(mine.value), set: mine.value !== undefined }
     while (true) {
       const chosen = await dialog.select<string | number>({
-        title: named(tui, input.title, input.path, state.entries, []),
+        title: named(tui, input.title, input.path, state.entries, [], mine),
         options: [
           ...state.entries.map((entry, index) => ({ title: entry, value: index })),
           { title: "Add", value: ADD },
@@ -254,7 +291,7 @@ export const several =
     const state = { on: textsOf(mine.value), last: undefined as string | undefined }
     while (true) {
       const chosen = await tui.context.ui.dialog.select<string>({
-        title: named(tui, title, path, state.on, []),
+        title: named(tui, title, path, state.on, [], mine),
         options: [
           ...known.map((name) => ({ title: name, value: name, footer: state.on.includes(name) ? "on" : "off" })),
           { title: "Done", value: DONE },
@@ -282,7 +319,7 @@ export const modelByName =
     }
     while (true) {
       const name = await tui.context.ui.dialog.select<string>({
-        title: named(tui, title, path, state.models, {}),
+        title: named(tui, title, path, state.models, {}, mine),
         options: [
           ...[...new Set([...known, ...Object.keys(state.models)])].map((name) => ({
             title: name,

@@ -31,6 +31,8 @@ export type RunCommandInput = {
   archived?: boolean
   thinking?: boolean
   auto?: boolean
+  // [lean] the folder the session works in, known once the target is resolved
+  located?: (directory: string) => void
 }
 
 type FilePart = { text: string } | { attachment: { uri: string; name: string } }
@@ -119,6 +121,8 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     return undefined
   })
   if (!target) return
+  // [lean] the folder the session works in, which differs from the starting one in a new worktree
+  input.located?.(target.location.directory)
   // A fork is a new session, so it takes an explicit title and archive flag; a plain resume keeps its own.
   const fresh = !target.resume || input.fork
   const title =

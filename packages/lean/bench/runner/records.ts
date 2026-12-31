@@ -17,32 +17,59 @@ export interface Call {
   readonly usd?: number
 }
 
-/** The decision calls a run noted so far. */
-export async function calls(file: string): Promise<Call[]> {
-  const noted = Bun.file(file)
-  if (!(await noted.exists())) return []
-  return (await noted.text())
+/** A line of the file with the decision calls: the start of a call, and its end with the same `id`. */
+export type Noted =
+  | { readonly id: string; readonly state: "started" | "failed" }
+  | ({ readonly id: string; readonly state: "answered" } & Call)
+
+async function noted(file: string): Promise<Noted[]> {
+  const found = Bun.file(file)
+  if (!(await found.exists())) return []
+  return (await found.text())
     .split("\n")
     .filter(Boolean)
     .map((text) => JSON.parse(text))
 }
 
+/** The decision calls a run noted so far that were answered. */
+export const calls = async (file: string): Promise<Call[]> =>
+  (await noted(file)).filter((line) => line.state === "answered")
+
+/** Whether a decision call began and neither was answered nor failed. */
+export async function unanswered(file: string) {
+  const lines = await noted(file)
+  const ended = new Set(lines.filter((line) => line.state !== "started").map((line) => line.id))
+  return lines.some((line) => !ended.has(line.id))
+}
+
 export const usd = (decisions: readonly Call[]) => decisions.reduce((total, call) => total + (call.usd ?? 0), 0)
 
-/** The log lines of a project folder, the last state of each action. */
-export async function read(project: string): Promise<Line[]> {
+/** The text of each log file of a project folder. */
+export async function texts(project: string, tries = 10): Promise<string[]> {
   const folder = path.join(project, ".lean/sessions")
   const files = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return []
     throw error
   })
-  const texts = await Promise.all(
+  const found = await Promise.all(
     files
       .filter((file) => file.endsWith(".jsonl"))
       .sort()
       .map((file) => Bun.file(path.join(folder, file)).text()),
-  )
-  const lines = texts.flatMap((text) => text.split("\n")).flatMap((text) => Option.toArray(decode(text)))
+  ).catch((error: NodeJS.ErrnoException) => {
+    // The tool renames the file of a session when its title arrives.
+    if (error.code === "ENOENT" && tries > 1) return undefined
+    throw error
+  })
+  return found ?? texts(project, tries - 1)
+}
+
+/** The log lines of a project folder, the last state of each action. */
+export const read = async (project: string) => last(await texts(project))
+
+/** The last state of each action in these log files. */
+export function last(files: readonly string[]): Line[] {
+  const lines = files.flatMap((text) => text.split("\n")).flatMap((text) => Option.toArray(decode(text)))
   return [...new Map(lines.map((line) => [line.id, line])).values()]
 }
 

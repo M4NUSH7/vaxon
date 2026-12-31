@@ -6,7 +6,6 @@ import { Cause, Context, Effect, Layer, Option, Scope, Semaphore } from "effect"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Lean } from "../../lean.js"
 import type { Line } from "../../lines.js"
-import { redact } from "../../secrets.js"
 import type { Proposal } from "../../services.js"
 import { LeanMemoryMark } from "../store/mark.js"
 import { named, progress } from "./progress.js"
@@ -31,7 +30,8 @@ export const make = Effect.fn("LeanMemoryWriter.make")(function* (
   /** Up to where finished work was written, so that a failing model does not make the script write it again. */
   const scripted = new Map<string, number>()
 
-  const refuse = (session: string, reason: string, text: string) =>
+  // The id of the source and never the text: the log is read by agents without memory too.
+  const refuse = (session: string, reason: string, source: readonly string[] = []) =>
     lean.services.log
       .write({
         kind: "memory",
@@ -42,13 +42,14 @@ export const make = Effect.fn("LeanMemoryWriter.make")(function* (
         op: "reject",
         facts: [],
         reason,
-        detail: redact(text).slice(0, 200),
+        ...(source.length ? { detail: `source: ${source.join(", ")}` } : {}),
       })
       .pipe(Effect.asVoid)
 
   // [SOT:policy:fact-commit] files are true for the commit the project is at, and only while none differs from it
   const propose = Effect.fnUntraced(function* (proposal: Proposal) {
-    if (!proposal.files.length || proposal.trust === "writer") return yield* lean.services.memory.propose(proposal)
+    if (!proposal.files.length || proposal.trust === "writer" || proposal.commit)
+      return yield* lean.services.memory.propose(proposal)
     const head = yield* LeanMemoryMark.git(lean, spawner, ["rev-parse", "--verify", "HEAD^{commit}"]).pipe(
       Effect.timeoutOption(LeanMemoryMark.LIMIT_MS),
       Effect.map((output) => Option.getOrUndefined(output)?.trim()),
@@ -76,13 +77,13 @@ export const make = Effect.fn("LeanMemoryWriter.make")(function* (
       // The position stays, so the next trigger asks again.
       if (answer === undefined) return false
       const facts = readAnswer(answer)
-      if (!facts) yield* refuse(session, "unreadable", answer)
+      if (!facts) yield* refuse(session, "unreadable")
       yield* Effect.forEach(
         facts ?? [],
         (value) => {
           const judged = judge(value, { session, lines, reach: lean.settings().memory.reach })
           if ("refused" in judged)
-            return refuse(session, judged.refused, judged.text).pipe(
+            return refuse(session, judged.refused, cited(value, lines)).pipe(
               Effect.andThen(memory.reject?.({ session, reason: judged.refused, text: judged.text }) ?? Effect.void),
             )
           return propose(judged.proposal).pipe(Effect.asVoid)
@@ -132,6 +133,12 @@ export const make = Effect.fn("LeanMemoryWriter.make")(function* (
 
   return { request, forget: (session: string) => void scripted.delete(session) }
 })
+
+/** The ids a proposal names of lines that are there; whatever else a model says could be the text itself. */
+function cited(proposal: unknown, lines: readonly Line[]) {
+  const named = (proposal as { events?: unknown } | null)?.events
+  return Array.isArray(named) ? lines.filter((line) => named.includes(line.id)).map((line) => line.id) : []
+}
 
 /** Lines about the memory itself are nothing to remember, and would make every reading cause the next one. */
 const own = (line: Line, agent: string) =>

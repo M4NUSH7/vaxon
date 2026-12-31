@@ -1,6 +1,6 @@
 export * as LeanTasks from "./index.js"
 
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Task } from "../runner/index.js"
 import { generated } from "./generated.js"
@@ -53,8 +53,21 @@ function prompts(id: string) {
 // The checks of the agent: one example per task that it can see and run, never the hidden check.
 const own = `{ "lean": { "checks": { "quick": ["bun example.js"] } } }\n`
 
+/** The whole example.js of every step of a long task: the start example, then one file per later step. */
+function examples(id: string, start: string): readonly Readonly<Record<string, string>>[] | undefined {
+  const folder = join(item(id), "steps")
+  if (!existsSync(folder)) return undefined
+  const files = readdirSync(folder)
+    .filter((name) => name.endsWith(".js"))
+    .sort()
+  return [start, ...files.map((name) => readFileSync(join(folder, name), "utf8"))].map((text) => ({
+    "example.js": text,
+  }))
+}
+
 function task(id: string, minutes: number): Task {
   const files = { ...generated[id]?.start, ...read(join(item(id), "start")) }
+  const turns = examples(id, files["example.js"] ?? "")
   return {
     id,
     files: {
@@ -63,6 +76,7 @@ function task(id: string, minutes: number): Task {
       ...files,
     },
     prompts: prompts(id),
+    ...(turns ? { turns } : {}),
     // Bun comes first without quotes, so that every shell reads the line the same way.
     check: `bun "${join(item(id), "check.js").replaceAll("\\", "/")}"`,
     timeoutMs: minutes * minute,

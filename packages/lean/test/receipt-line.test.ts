@@ -17,10 +17,14 @@ const CHECK = `process.exit(require("node:fs").readFileSync("state.txt", "utf8")
 const checks = { mode: "report", quick: [`"${process.execPath}" check.js`] }
 const write = (file: string, content: string) => ({ tools: [{ name: "write", input: { path: file, content } }] })
 
-async function start(lean: Record<string, unknown>, options: { files?: Record<string, string>; edit?: string } = {}) {
+async function start(
+  lean: Record<string, unknown>,
+  options: { files?: Record<string, string>; edit?: string; home?: string } = {},
+) {
   const provider = FakeProvider.start()
   open.push(provider.stop)
   const tool = await TestTool.start({
+    home: options.home,
     files: { "check.js": CHECK, "state.txt": "good", ...options.files },
     settings: {
       model: "test/test-model",
@@ -92,6 +96,106 @@ test("with the checks off no line is shown", async () => {
   const result = await tool.run(["run", "change it"])
   expect(result.text).toContain("all done")
   expect(result.text).not.toContain("Checks:")
+})
+
+/** Holds every chunk of a server-sent event stream back by `ms`. */
+function delayed(response: Response, ms: number): Response {
+  if (!response.body) return response
+  let pending = 0
+  let done: (() => void) | undefined
+  const transform = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      pending++
+      setTimeout(() => {
+        try {
+          controller.enqueue(chunk)
+        } catch {}
+        pending--
+        if (pending === 0 && done) done()
+      }, ms)
+    },
+    flush() {
+      if (pending === 0) return
+      return new Promise<void>((resolve) => {
+        done = resolve
+      })
+    },
+  })
+  return new Response(response.body.pipeThrough(transform), { status: response.status, headers: response.headers })
+}
+
+test("run --worktree with checks on prints the line of the checks", async () => {
+  const first = await start({ checks })
+  await first.tool.end()
+  const project = first.tool.project
+  const git = async (...args: string[]) => {
+    const run = Bun.spawn(
+      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
+      { cwd: project, stdout: "ignore", stderr: "ignore" },
+    )
+    expect(await run.exited).toBe(0)
+  }
+  await git("init")
+  await git("add", "check.js", "state.txt")
+  await git("commit", "-m", "first")
+  const { provider, tool } = await start({ checks }, { home: first.tool.home })
+  const proxy = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    idleTimeout: 0,
+    fetch: async (request) => {
+      const url = new URL(request.url)
+      const response = await fetch(new Request(new URL(url.pathname + url.search, tool.url), request), {
+        decompress: false,
+      })
+      return url.pathname === "/api/event" ? delayed(response, 400) : response
+    },
+  })
+  open.push(() => proxy.stop(true))
+  provider.script([write("state.txt", "bad"), { text: "all done" }])
+  const result = await tool.run(["run", "--server", proxy.url.origin, "--worktree", "mine", "change it"])
+  expect(result.code).toBe(0)
+  expect(result.text).toContain("all done")
+  expect(result.text).toContain("Checks: UNPROVEN")
+  expect(result.text).toContain("check.js")
+})
+
+test("a run whose provider answers with an error prints no receipt line and has exit code 1", async () => {
+  const { provider, tool } = await start({ checks })
+  provider.script([{ status: 400, text: "refused" }])
+  const result = await tool.run(["run", "change it"])
+  expect(result.code).toBe(1)
+  expect(result.text).not.toContain("Checks:")
+})
+
+test("with every switch off a settings request that never answers does not hold the command long", async () => {
+  const { provider, tool } = await start({})
+  const state = { answered: 0, silent: false }
+  provider.script((request) => {
+    if (request.kind === "work") state.answered = Date.now()
+    return { text: "done" }
+  })
+  const proxy = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    idleTimeout: 0,
+    fetch: async (request) => {
+      const url = new URL(request.url)
+      if (state.silent && url.pathname === "/api/rpc/vaxon.lean/settings") return new Promise<Response>(() => {})
+      return fetch(new Request(new URL(url.pathname + url.search, tool.url), request), { decompress: false })
+    },
+  })
+  open.push(() => proxy.stop(true))
+  const ending = async (silent: boolean) => {
+    state.silent = silent
+    const result = await tool.run(["run", "--server", proxy.url.origin, "hello"])
+    expect(result.text).toContain("done")
+    expect(result.code).toBe(0)
+    return Date.now() - state.answered
+  }
+  // Compared with a run whose request is answered, since the end of a process alone can be slow on a busy machine.
+  const usual = await ending(false)
+  expect((await ending(true)) - usual).toBeLessThan(1500)
 })
 
 test("a title that did not arrive ends as failed with the turn", async () => {

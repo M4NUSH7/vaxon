@@ -36,10 +36,11 @@ import { host } from "./plugin/host"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([Git.node, FSUtil.node])))
 
-// None of these is a real key. The second one is a provider's only for the fixed list, and git signs in with the third.
+// None is a real key. The OpenAI ones are a provider's only for the fixed list, and git signs in with the last one.
 const VARIABLES = {
   MISTRAL_API_KEY: "made-up-provider-0a1b2c3d",
   OPENAI_API_KEY: "made-up-second-0a1b2c3d",
+  OPENAI_API_KEY_2: "made-up-numbered-0a1b2c3d",
   GITHUB_TOKEN: "made-up-git-0a1b2c3d",
 }
 const ALL = Object.keys(VARIABLES).toSorted()

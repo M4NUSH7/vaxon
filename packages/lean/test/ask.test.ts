@@ -483,6 +483,51 @@ test("an answer that comes too late gives no hint and does not hold the message"
   expect(seen(work().at(-1)!).user).toBe("change the index")
 })
 
+test("an answer that comes too late with the router off gives no hint and does not hold the message", async () => {
+  const { tool, work, remember, decisions } = await start({
+    lean: { ...REMEMBERS, decision: { chain: ["test/test-decision"], timeout_seconds: 10 } },
+    delayMs: 6_000,
+    decide: () => 0.9,
+  })
+  await remember([{ id: "fact_index", text: "The index is stored in one SQLite file" }])
+  const session = await tool.createSession({ title: "Hint" })
+  const sent = Date.now()
+  const prompting = tool.prompt(session, "change the index")
+  const first = await until(() => work()[0], Boolean)
+  const took = Date.now() - sent
+  await prompting
+  expect(decisions().length).toBeGreaterThan(0)
+  expect(seen(first!).user).toBe("change the index")
+  expect(took).toBeLessThan(5_000)
+})
+
+test("an answer after 500 ms with the router off still gives the hint", async () => {
+  const { tool, work, remember } = await start({
+    lean: REMEMBERS,
+    delayMs: 500,
+    decide: () => 0.9,
+  })
+  await remember([{ id: "fact_index", text: "The index is stored in one SQLite file" }])
+  await tool.prompt(await tool.createSession({ title: "Hint" }), "change the index")
+  expect(seen(work().at(-1)!).user).toContain("Read with ask refs [fact_index]")
+})
+
+test("an answer after four seconds still gives the hint beside the router", async () => {
+  const { tool, work, remember } = await start({
+    lean: {
+      ...REMEMBERS,
+      decision: { chain: ["test/test-decision"], timeout_seconds: 10 },
+      router: { mode: "auto", strong: "test/test-model", allowed: ["test/test-model", "test/other"] },
+    },
+    preload: path.join(import.meta.dir, "fixture/ask/choice.ts"),
+    delayMs: 4_000,
+    decide: () => 0.9,
+  })
+  await remember([{ id: "fact_index", text: "The index is stored in one SQLite file" }])
+  await tool.prompt(await tool.createSession({ title: "Hint" }), "change the index")
+  expect(seen(work().at(-1)!).user).toContain("Read with ask refs [fact_index]")
+})
+
 test("a line of more than 2,000 characters is cut around the hit, and refused files are summed up", () => {
   const long = `${"x".repeat(5_000)} the pump starts here ${"y".repeat(5_000)}`
   const shown = LeanAskAnswer.passage({ ref: "a.json", firstLine: 4, text: long }, ["pump", "starts"])

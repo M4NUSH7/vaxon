@@ -5,7 +5,7 @@ import { Context, Effect, Schema } from "effect"
 import { parse, visit } from "jsonc-parser"
 import path from "node:path"
 import { redact } from "../secrets.js"
-import { at, type Settings } from "../settings.js"
+import { at, LeanSettings, type Settings } from "../settings.js"
 
 /** What a person sees before the settings of a project load. */
 export const Question = Schema.Struct({
@@ -17,11 +17,20 @@ export const Question = Schema.Struct({
   starts: Schema.Array(Schema.String),
   /** Earlier settings of this project have a yes and stay in force in this session. */
   changed: Schema.Boolean,
+  /** It is about the programs that `.git/config` names, in a project without settings. */
+  programs: Schema.optionalKey(Schema.Boolean),
 })
 export type Question = typeof Question.Type
 
 /** The hash of a question that nobody can answer: the project has too many files to check. */
 export const UNCHECKED = "unchecked"
+
+export const TOO_MANY = "This project has too many files to check, so its settings cannot be allowed."
+
+export const NETWORK = "What the settings name on a network path is not opened before your yes and not checked."
+
+export const AFTER_YES =
+  "After a yes git works here as usual: hooks, submodules and any other program that this repository names can run too."
 
 /** Set in every shell command that the tool starts, and so in all that such a command starts. */
 export const AGENT_SHELL = "VAXON_AGENT_SHELL"
@@ -72,6 +81,29 @@ export interface Loaded {
   readonly files: readonly { readonly root: string; readonly file: string }[]
   /** The settings files as written; `value` is what a `{env:...}` or `{file:...}` in them stands for. */
   readonly texts?: readonly Text[]
+  /** What the user's own files say, lowest priority first; what the project loosens is told against it. */
+  readonly user?: readonly Said[]
+  /** Rules of the project's agent files; `lean` marks a file that counts only while `lean.agents.enabled` is on. */
+  readonly agentFiles?: readonly (AgentRules & { readonly lean?: boolean })[]
+  /** A `.lean` folder that came with the project and holds memory. */
+  readonly memory?: boolean
+}
+
+export interface Rule {
+  readonly action: string
+  readonly resource: string
+  readonly effect: "allow" | "ask" | "deny"
+}
+
+export interface AgentRules {
+  readonly name: string
+  readonly rules: readonly Rule[]
+}
+
+export interface Said {
+  readonly lean?: unknown
+  readonly permissions?: readonly Rule[]
+  readonly agents?: Readonly<Record<string, { readonly permissions?: readonly Rule[] }>>
 }
 
 export interface Text {
@@ -121,8 +153,71 @@ function spelled(texts: readonly Text[]) {
     strings.get(item) ?? longest.reduce((current, [value, token]) => current.replaceAll(value, token), item)
 }
 
+const STRICTNESS = { deny: 0, ask: 1, allow: 2 }
+const TIMES = [
+  [["limits", "session", "minutes"], "a session"],
+  [["limits", "agent", "minutes"], "an agent"],
+  [["checks", "timeout_minutes"], "a check"],
+] as const
+const CHECKS = { off: 0, report: 1, return: 2 }
+
+/** One line for each setting of the project that is looser than the user's own; equal and tighter ones are not named. */
+function loosened({ documents, user = [], agentFiles = [] }: Loaded, show: (item: string) => string): string[] {
+  const own = user.map((item): LeanSettings.Source => ({ scope: "user", value: item.lean }))
+  const mine = LeanSettings.resolve(own).settings
+  const theirs = LeanSettings.resolve([
+    ...own,
+    ...documents.map(({ info }): LeanSettings.Source => ({ scope: "project", value: info.lean })),
+  ]).settings
+  const missing = (before: readonly string[], after: readonly string[]) => before.some((item) => !after.includes(item))
+  const agents = [
+    ...documents.flatMap(({ info }) =>
+      Object.entries(info.agents ?? {}).map(([name, agent]) => ({ name, rules: agent.permissions ?? [] })),
+    ),
+    ...agentFiles.filter((file) => !file.lean || theirs.agents.enabled),
+  ]
+  // A request that no rule of the user covers counts as denied, so that asking is named too.
+  const looser = (name: string, rule: Rule) => {
+    const have = [
+      ...user.flatMap((item) => item.permissions ?? []),
+      ...user.flatMap((item) => item.agents?.[name]?.permissions ?? []),
+    ].findLast((item) => ["*", rule.action].includes(item.action) && ["*", rule.resource].includes(item.resource))
+    return STRICTNESS[rule.effect] > STRICTNESS[have?.effect ?? "deny"]
+  }
+  return [
+    ...agents.flatMap(({ name, rules }) =>
+      rules
+        .filter((rule) => looser(name, rule))
+        .map(
+          (rule) => `Permission of the agent ${show(name)}: ${rule.effect} ${show(rule.action)} ${show(rule.resource)}`,
+        ),
+    ),
+    ...TIMES.flatMap(([setting, what]) => {
+      const [before, after] = [Number(at(mine, setting)), Number(at(theirs, setting))]
+      return after > before ? [`Raises your time limit of ${what} from ${before} to ${after} minutes`] : []
+    }),
+    ...(CHECKS[theirs.checks.mode] >= CHECKS[mine.checks.mode]
+      ? []
+      : theirs.checks.mode === "off"
+        ? ["Switches your checks off"]
+        : ["Only reports your checks, which you set to send the work back"]),
+    ...(["quick", "full"] as const).flatMap((name) =>
+      missing(mine.checks[name], theirs.checks[name]) ? [`Replaces or removes your ${name} checks`] : [],
+    ),
+    ...(mine.checks.warn_weakened_tests && !theirs.checks.warn_weakened_tests
+      ? ["Switches off your warning about weakened tests"]
+      : []),
+    ...(missing(mine.router.risk_paths, theirs.router.risk_paths) ? ["Replaces your router.risk_paths"] : []),
+    ...(mine.log.enabled && !theirs.log.enabled ? ["Switches your log off"] : []),
+    ...(mine.memory.reach === "project" && theirs.memory.reach === "global"
+      ? ["Sets your memory.reach to global"]
+      : []),
+  ]
+}
+
 /** Names what the settings of a project would start or change. */
-export function describe(project: string, { documents, files, texts = [] }: Loaded): string[] {
+export function describe(project: string, loaded: Loaded): string[] {
+  const { documents, files, texts = [] } = loaded
   const show = spelled(texts)
   const command = (parts: readonly string[]) => parts.map(show).join(" ")
   const all = <A>(read: (info: Info) => Readonly<Record<string, A>> | undefined) =>
@@ -143,10 +238,7 @@ export function describe(project: string, { documents, files, texts = [] }: Load
   const formatters = documents.flatMap((document) =>
     typeof document.info.formatter === "object" ? Object.entries(document.info.formatter) : [],
   )
-  const rules = documents.flatMap((document) => [
-    ...(document.info.permissions ?? []),
-    ...Object.values(document.info.agents ?? {}).flatMap((agent) => agent.permissions ?? []),
-  ])
+  const rules = documents.flatMap((document) => document.info.permissions ?? [])
   const checks = documents.flatMap((document) =>
     ["quick", "full"].flatMap((name) => {
       const commands = at(document.info.lean, ["checks", name])
@@ -221,6 +313,8 @@ export function describe(project: string, { documents, files, texts = [] }: Load
         : [`Changes the provider ${show(name)}`]
     }),
     ...rules.map((rule) => `Permission: ${rule.effect} ${show(rule.action)} ${show(rule.resource)}`),
+    ...loosened(loaded, show),
+    ...(loaded.memory ? ["Brings a .lean folder with memory; after your yes its facts count as your own"] : []),
     ...named("Agents", [
       ...below(["agent", "agents", "mode", "modes"]),
       ...all((info) => info.agents).map(([name]) => name),
@@ -235,11 +329,12 @@ export function describe(project: string, { documents, files, texts = [] }: Load
 }
 
 /** The one line for a tool without a screen. */
-export const notice = (question: Pick<Question, "project" | "changed">) =>
-  `The ${question.changed ? "changed " : ""}settings of ${clean(question.project)} (vaxon.json, vaxon.jsonc, .vaxon) were not loaded, because you did not allow them yet. Run "vaxon trust" in this folder, or open it with "vaxon" and choose Trust, or set lean.trust.enabled to false in your own settings.`
+export const notice = (question: Pick<Question, "project" | "changed" | "programs"> & { readonly hash?: string }) =>
+  question.hash === UNCHECKED
+    ? `The settings of ${clean(question.project)} (vaxon.json, vaxon.jsonc, .vaxon) were not loaded. ${TOO_MANY}`
+    : question.programs
+      ? `The programs that .git/config of ${clean(question.project)} names were not started, because you did not allow them yet. Run "vaxon trust" in this folder, or open it with "vaxon" and choose Trust, or set lean.trust.enabled to false in your own settings.`
+      : `The ${question.changed ? "changed " : ""}settings of ${clean(question.project)} (vaxon.json, vaxon.jsonc, .vaxon) were not loaded, because you did not allow them yet. Run "vaxon trust" in this folder, or open it with "vaxon" and choose Trust, or set lean.trust.enabled to false in your own settings.`
 
 /** Names come from files nobody trusts yet: no control characters or hidden direction marks on a screen. */
-export const clean = (text: string) => {
-  const line = redact(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
-  return line.length > 200 ? `${line.slice(0, 200)}...` : line
-}
+export const clean = (text: string) => redact(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")

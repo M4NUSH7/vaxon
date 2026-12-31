@@ -134,6 +134,29 @@ test("three prompts are three turns of one session, each after the answer to the
   expect(report.results[0]!.costUsd).toBeCloseTo(0.033)
 })
 
+test("a turn writes its files before its prompt", async () => {
+  const { provider, input } = await start((request) => {
+    if (request.kind !== "work") return { text: "done", usage }
+    const messages = request.body.messages ?? []
+    const last = messages.at(-1)
+    const text = messages.map((message) => FakeProvider.textOf(message.content)).join("\n")
+    if (last?.role === "user" && text.includes("Step two"))
+      return { tools: [{ name: "read", input: { path: "example.js" } }], usage }
+    return { text: "done", usage }
+  })
+  const given = task("long", ["Step one", "Step two"], {
+    files: { "answer.txt": "42" },
+    turns: [{ "example.js": "// step one\n" }, { "example.js": "// step two\n" }],
+  })
+  await LeanBenchRun.bench({ ...input, arms: ["A"], tasks: [given] })
+  const shown = provider.requests
+    .filter((request) => request.kind === "work")
+    .flatMap((request) => (request.body.messages ?? []).filter((message) => message.role === "tool"))
+    .map((message) => FakeProvider.textOf(message.content))
+  expect(shown.some((text) => text.includes("// step two"))).toBe(true)
+  expect(shown.every((text) => !text.includes("// step one"))).toBe(true)
+})
+
 test("a spending limit reached in the second turn leaves out the third", async () => {
   const { provider, input } = await start(() => ({ text: "done", usage }))
   const given = task("long", steps, { files: { "answer.txt": "42" } })
@@ -487,4 +510,152 @@ test("the command line without a half runs all tasks, and refuses a half it does
   expect(wrong.code).not.toBe(0)
   expect(wrong.error).toContain("--half is tuning or held")
   expect(wrong.ran).toEqual([])
+})
+
+/** The folder for the log of a run is taken by a file, so the run breaks after its model calls, when the log is kept. */
+const blocked = (out: string, id: string, arm: LeanBenchArms.Arm = "A") =>
+  Bun.write(path.join(out, `runs/${id}-${arm}-1`), "")
+const lost = async (out: string) =>
+  (await Bun.file(path.join(out, "broken.jsonl")).text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+/** A file where the log folder of the project belongs, so no log can be read and the run breaks. */
+const unlogged = (id: string) => task(id, "Say hello", { files: { ".lean/sessions": "not a folder" } })
+
+test("a run that breaks after a priced call is written down with that price and named in the report", async () => {
+  const { provider, input } = await start(script)
+  await blocked(input.out, "one")
+  const report = await LeanBenchRun.bench({ ...input, arms: ["A"], tasks: [task("one", "Say hello")] })
+  expect(provider.requests).toHaveLength(1)
+  expect(report.stopped).toStartWith("Stopped: run 1 of one in arm A broke: ")
+  expect(await lost(input.out)).toEqual([
+    { id: expect.any(String), task: "one", arm: "A", run: 1, usd: expect.closeTo(0.011), known: true },
+  ])
+  expect(report).toMatchObject({ results: [], summary: [], broken: "Broken runs: $0.0110 spent, in no arm above." })
+})
+
+test("a broken run counts its decision calls too", async () => {
+  const { input } = await start(routed({ input: 2000, output: 300 }))
+  await blocked(input.out, "one", "E")
+  const setup = { ...input.setup, ...judged }
+  await LeanBenchRun.bench({ ...input, setup, arms: ["E"], tasks: [task("one", "Fix the notes")] })
+  expect(await lost(input.out)).toMatchObject([{ usd: expect.closeTo(0.034), known: true }])
+})
+
+test("the next start counts a broken run and starts no run that would pass the limit", async () => {
+  const { provider, input } = await start(script)
+  await blocked(input.out, "one")
+  const given = { ...input, arms: ["A" as const], limitUsd: 0.015, tasks: [task("one", "Say hello")] }
+  await LeanBenchRun.bench(given)
+  const report = await LeanBenchRun.bench(given)
+  expect(provider.requests).toHaveLength(1)
+  expect(report).toMatchObject({ skipped: 1, broken: "Broken runs: $0.0110 spent, in no arm above." })
+  expect(await lost(input.out)).toHaveLength(1)
+})
+
+test("a broken run whose log cannot be read counts as all it was allowed to spend", async () => {
+  const { input } = await start(script)
+  const report = await LeanBenchRun.bench({ ...input, arms: ["A"], limitUsd: 1, tasks: [unlogged("one")] })
+  expect(await lost(input.out)).toEqual([
+    { id: expect.any(String), task: "one", arm: "A", run: 1, usd: 1, known: false },
+  ])
+  expect(report).toMatchObject({
+    broken: "Broken runs: $1.0000 spent, in no arm above; $1.0000 of it is an upper bound.",
+  })
+})
+
+test("a broken run with a call of a paid model without a price counts as all it was allowed to spend", async () => {
+  const { input } = await start(script)
+  await blocked(input.out, "one", "B")
+  const setup = away(input.setup, { input: 0, output: 0 })
+  await LeanBenchRun.bench({ ...input, setup, arms: ["B"], limitUsd: 1, tasks: [task("one", "Say hello")] })
+  expect(await lost(input.out)).toMatchObject([{ usd: 1, known: false }])
+})
+
+test("without a limit a broken run of unknown cost counts as the dearest run so far", async () => {
+  const { input } = await start(script)
+  const plain = [task("one", "Say hello"), task("two", "Say hello")]
+  // The run that comes second in this order is the one that breaks, so that a run has a price before it.
+  const [, second] = LeanBenchOrder.order(plain, ["A"], 1, input.seed)
+  const tasks = plain.map((item) => (item.id === second!.task.id ? unlogged(item.id) : item))
+  await LeanBenchRun.bench({ ...input, arms: ["A"], tasks })
+  expect(await lost(input.out)).toMatchObject([{ task: second!.task.id, usd: expect.closeTo(0.011), known: false }])
+})
+
+test("without a broken run no file of broken runs is written and the report is as before", async () => {
+  const { input } = await start(script)
+  const report = await LeanBenchRun.bench({ ...input, arms: ["A"], tasks: [task("one", "Say hello")] })
+  expect(Object.keys(report).sort()).toEqual(["results", "skipped", "summary"])
+  expect(await files.exists(path.join(input.out, "broken.jsonl"))).toBe(false)
+})
+
+test("a broken run with a call that the log holds without a price counts as all it was allowed to spend", async () => {
+  const { input } = await start((request) =>
+    (request.body.messages ?? []).some((message) => message.role === "tool")
+      ? { status: 400, text: "not today" }
+      : { tools: [{ name: "write", input: { path: "answer.txt", content: "42" } }], usage },
+  )
+  await blocked(input.out, "one")
+  await LeanBenchRun.bench({ ...input, arms: ["A"], limitUsd: 1, tasks: [task("one", "Write")] })
+  expect(await lost(input.out)).toEqual([
+    { id: expect.any(String), task: "one", arm: "A", run: 1, usd: 1, known: false },
+  ])
+})
+
+test("a log with a cut line is not taken for the whole cost", async () => {
+  const { input } = await start(script)
+  await blocked(input.out, "one")
+  const cut = task("one", "Say hello", { files: { ".lean/sessions/0000-cut.jsonl": '{"v":1,' } })
+  await LeanBenchRun.bench({ ...input, arms: ["A"], limitUsd: 1, tasks: [cut] })
+  expect(await lost(input.out)).toMatchObject([{ usd: 1, known: false }])
+})
+
+/** Two decision models in a row: the first one gets `first`, the second one answers. */
+async function chained(first: FakeProvider.Answer) {
+  const decided = routed({ input: 2000, output: 300 }) as (request: FakeProvider.Request) => FakeProvider.Answer
+  const { provider, input } = await start((request) =>
+    request.kind === "decision" && request.body.model === "judge" ? first : decided(request),
+  )
+  const test = input.setup.providers.test as { models: Record<string, object> }
+  const setup = {
+    ...input.setup,
+    ...judged,
+    decisions: ["test/judge", "test/second"],
+    providers: { test: { ...test, models: { ...test.models, second: test.models.judge! } } },
+  }
+  await blocked(input.out, "one", "E")
+  await LeanBenchRun.bench({ ...input, setup, arms: ["E"], limitUsd: 1, tasks: [task("one", "Fix the notes")] })
+  expect(provider.requests.map((request) => request.body.model)).toEqual(["judge", "second", "cheap"])
+  return lost(input.out)
+}
+
+test("a broken run with a decision call that was cut off by its time limit has an unknown cost", async () => {
+  expect(await chained({ delayMs: 600_000 })).toMatchObject([{ usd: 1, known: false }])
+})
+
+test("a broken run with a decision call that failed costs what the others cost", async () => {
+  expect(await chained({ status: 400, text: "not today" })).toMatchObject([{ usd: expect.closeTo(0.034), known: true }])
+})
+
+test.each([
+  ["a call of the turn", "A"],
+  ["a decision of the strong model", "E"],
+] as const)("a run that breaks while %s is open has an unknown cost", async (_, arm) => {
+  const { provider, input } = await start((request) =>
+    request.kind === "decision" ? { status: 400, text: "not today" } : { text: "late", delayMs: 600_000 },
+  )
+  const real = globalThis.fetch
+  const spy = spyOn(globalThis, "fetch").mockImplementation((async (...given: Parameters<typeof fetch>) => {
+    const asked = provider.requests.some((request) => request.kind !== "decision")
+    if (asked && String(given[0]).includes("/api/session?")) throw new Error("the list is gone")
+    return real(...given)
+  }) as typeof fetch)
+  try {
+    const setup = { ...input.setup, ...judged }
+    await LeanBenchRun.bench({ ...input, setup, arms: [arm], limitUsd: 1, tasks: [task("one", "Fix the notes")] })
+  } finally {
+    spy.mockRestore()
+  }
+  expect(await lost(input.out)).toMatchObject([{ usd: 1, known: false }])
 })

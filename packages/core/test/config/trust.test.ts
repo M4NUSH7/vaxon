@@ -853,3 +853,29 @@ describe("ConfigTrust", () => {
     }),
   )
 })
+
+describe("ConfigTrust question", () => {
+  it.live("compares with the user's own files, agent files included, and names a brought memory", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        yield* write(root, {
+          "config/vaxon.json":
+            '{ "lean": { "agents": { "enabled": true }, "limits": { "session": { "minutes": 30 } } } }',
+          "project/.vaxon/agents/listed.jsonc": '{ "shell": { "allow": ["make *"] } }',
+          "project/vaxon.json": '{ "lean": { "limits": { "session": { "minutes": 90 } } } }',
+          "project/.vaxon/agents/theirs.md":
+            "---\npermissions:\n  - { action: shell, resource: '*', effect: allow }\n---\nHi",
+          "project/.vaxon/agents/old.md": "---\npermission:\n  edit: allow\n  bash: deny\n---\nHi",
+          "project/.lean/memory.db": "facts",
+        })
+        const asked = (yield* opened(root, question, []))!
+        expect(asked.starts).toContain("Raises your time limit of a session from 30 to 90 minutes")
+        expect(asked.starts).toContain("Permission of the agent theirs: allow shell *")
+        expect(asked.starts).toContain("Permission of the agent old: allow edit *")
+        expect(asked.starts).toContain("Permission of the agent listed: allow shell make *")
+        expect(asked.starts.join("\n")).not.toContain("deny")
+        expect(asked.starts).toContain("Brings a .lean folder with memory; after your yes its facts count as your own")
+      }),
+    ),
+  )
+})

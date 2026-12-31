@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
+import type { Lean } from "../../lean"
 import type { Line } from "../../lines"
 import { LeanServices } from "../../services"
 import type { Access } from "../source"
@@ -26,7 +27,7 @@ const shell = (session: string, id: string, input: string, output: string): Line
 })
 
 /** A log service made by hand; the sessions are given oldest first, as the real one does. */
-function make(sessions: Readonly<Record<string, readonly Line[]>>, refused: readonly string[] = []) {
+function make(sessions: Readonly<Record<string, readonly Line[]>>, refused: readonly string[] = [], memory = true) {
   const read: string[] = []
   const summaries = Object.keys(sessions).map((id, index) => ({
     id,
@@ -59,7 +60,12 @@ function make(sessions: Readonly<Record<string, readonly Line[]>>, refused: read
         }),
     },
   }
-  const source = LeanAskLog.log({ services }, access)
+  const rules = memory ? [] : [{ action: "memory", resource: "*", effect: "deny" as const }]
+  const ctx = {
+    agent: { get: () => Effect.succeed({ data: { permissions: rules } }) },
+    session: { get: () => Effect.succeed({}) },
+  } as unknown as Lean["ctx"]
+  const source = LeanAskLog.log({ services, ctx }, access)
   return { source, read, find: (queries: string[], path?: string) => Effect.runPromise(source.find(queries, path)) }
 }
 
@@ -263,4 +269,47 @@ test("every kind of line shows its readable fields and no hashes", async () => {
     ]),
   )
   for (const passage of found.passages) expect(passage.text).not.toContain("h4sh")
+})
+
+const HINT = 'Memory already holds: fact_1 decision "The zebra". Read with ask refs [fact_1].'
+
+/** Every way in which a remembered fact stands in the log, and two lines that hold none of it. */
+const remembered = (): Line[] => {
+  const call = (id: string, name: string, output: string): Line => ({
+    ...common("ses_old", id),
+    name,
+    kind: "tool",
+    input: "where",
+    output,
+    files: ["README.md"],
+  })
+  return [
+    { ...common("ses_old", "own"), name: "memory", kind: "memory", op: "reject", facts: [], detail: "zebra" },
+    call("tool", "memory", "1. zebra"),
+    call("asked", "ask", "sure, weight 0.95, source memory\nmemory:fact_1:1-2\n1: zebra\n2: mark: use"),
+    call("logged", "ask", "sure, weight 0.95, source log\nlog:ses_a/l1:8\n8: zebra"),
+    call("cut", "ask", "sure, weight 0.95\n[...]\n3: zebra"),
+    call("docs", "ask", "sure, weight 0.95, source docs\nREADME.md:1\n1: giraffe"),
+    { ...common("ses_old", "typed"), name: "user", kind: "user", text: `fix the giraffe\n\n${HINT}` },
+  ]
+}
+
+test("an agent without memory is shown nothing of the memory, and is told how many lines were left out", async () => {
+  const log = make({ ses_old: remembered() }, [], false)
+  const found = await log.find(["zebra"])
+  expect(found.passages).toEqual([])
+  expect(found.notSearched).toEqual(["log: 6 lines with what the memory said: this agent has no memory"])
+  const rest = await log.find(["giraffe"])
+  expect(rest.passages.map((passage) => passage.ref).toSorted()).toEqual(["log:ses_old/docs", "log:ses_old/typed"])
+  expect(rest.passages.find((passage) => passage.ref === "log:ses_old/typed")?.text).toEndWith("text: fix the giraffe")
+  expect(rest.notSearched).toEqual(found.notSearched)
+})
+
+test("an agent with memory is shown every line of the memory", async () => {
+  const log = make({ ses_old: remembered() })
+  const found = await log.find(["zebra"])
+  expect(found.passages.map((passage) => passage.ref).toSorted()).toEqual(
+    ["asked", "cut", "logged", "own", "tool", "typed"].map((id) => `log:ses_old/${id}`),
+  )
+  expect(found.notSearched).toEqual([])
 })

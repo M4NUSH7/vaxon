@@ -116,6 +116,8 @@ type ServerEntry = {
   readonly target: Result.Result<McpTarget.Target, McpError.InvalidConfigError>
   readonly refused: boolean // [lean] its environment could not be cleaned; connect() tries that again
   readonly cleaned: boolean // [lean] it started while keys are removed
+  keptNames: string | undefined // [lean] lean.keep_env as it was then
+  readonly removed: string | undefined // [lean] the variables that were taken from it
   phase: McpLifecycle.Phase
   readonly startup: Latch.Latch
   readonly connection: McpConnection.Connection
@@ -912,15 +914,29 @@ export const layer = (options?: Options) =>
       const identityOf = (config: Mcp.ServerConfig | undefined) =>
         config?.type === "remote" && config.identity ? config.identity : undefined
 
+      // [lean] the names kept when a server's environment was cleaned, by the cleaned config
+      const keptFor = new WeakMap<Mcp.ServerConfig, string>()
+      const kept = () => JSON.stringify(lean.settings().keep_env)
+      const removedFrom = (config: Mcp.ServerConfig) =>
+        config.type === "local"
+          ? JSON.stringify(
+              Object.entries(config.environment ?? {})
+                .flatMap(([name, value]) => (value === undefined ? [name] : []))
+                .sort(),
+            )
+          : undefined
+
       // [lean] removed variables stay as undefined: the spawner deletes them, and the pool keeps such a server apart
       const cleaned = Effect.fnUntraced(function* (server: ServerName, config: Mcp.ServerConfig) {
         if (config.type !== "local") return Result.succeed(config)
+        const names = kept() // [lean] read before the cleaning, so a change during it is seen later
         return yield* Lean.inherited(lean, "mcp", config.environment).pipe(
-          Effect.map((environment) =>
-            environment === config.environment
-              ? config
-              : { ...config, environment: environment as Record<string, string> },
-          ),
+          Effect.map((environment) => {
+            if (environment === config.environment) return config
+            const next = { ...config, environment: environment as Record<string, string> }
+            keptFor.set(next, names) // [lean]
+            return next
+          }),
           // The server then shows as failed with this reason, and the others start.
           Effect.mapError(
             (error) =>
@@ -1077,6 +1093,8 @@ export const layer = (options?: Options) =>
           target,
           refused: Result.isFailure(launched), // [lean]
           cleaned: Result.isSuccess(launched) && launched.success !== config, // [lean]
+          keptNames: Result.isSuccess(launched) ? keptFor.get(launched.success) : undefined, // [lean]
+          removed: Result.isSuccess(launched) ? removedFrom(launched.success) : undefined, // [lean]
           identity,
           phase: { _tag: "Starting", started, settled: Latch.makeUnsafe() },
           startup: Latch.makeUnsafe(),
@@ -1395,6 +1413,15 @@ export const layer = (options?: Options) =>
         }
       })
 
+      // [lean] whether the list of kept names changed in a way that changes the environment of this server
+      const rekept = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        if (!entry.cleaned || entry.keptNames === kept()) return false
+        const next: Result.Result<Mcp.ServerConfig, McpError.InvalidConfigError> = yield* cleaned(name, entry.config)
+        if (Result.isFailure(next) || removedFrom(next.success) !== entry.removed) return true
+        entry.keptNames = keptFor.get(next.success)
+        return false
+      })
+
       // [lean] a local server keeps the environment it started with, so it starts again when key removal goes on or off
       const recleaned = Effect.fnUntraced(function* () {
         yield* lean.refresh
@@ -1404,7 +1431,7 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               const entry = entries.get(name)
               if (entry?.config.type !== "local" || entry.refused) return
-              if (entry.cleaned === lean.settings().keys.enabled) return
+              if (entry.cleaned === lean.settings().keys.enabled && !(yield* rekept(name, entry))) return
               yield* replaceServer(name, entry.config, McpLifecycle.disabled(entry.phase))
             }).pipe(locks.withLock(name)),
           { concurrency: "unbounded", discard: true },

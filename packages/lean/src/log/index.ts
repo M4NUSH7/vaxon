@@ -2,6 +2,7 @@ export * as LeanLog from "./index.js"
 
 import { randomUUID } from "node:crypto"
 import { Effect, PubSub, Semaphore, Stream } from "effect"
+import { LeanKeys } from "../keys/index.js"
 import type { Lean, Register } from "../lean.js"
 import type { LeanLines } from "../lines.js"
 import { LeanOrigin } from "../origin.js"
@@ -184,6 +185,8 @@ type State = Effect.Success<ReturnType<ReturnType<typeof LeanLogRecord.make>["fo
 export const register: Register = (lean) =>
   Effect.gen(function* () {
     const context = yield* Effect.context()
+    // Whatever keys.enabled says, no key that stands in the settings may reach a line.
+    yield* LeanKeys.configured(lean)
     const warned = new Set<string>()
     const store = LeanLogStore.make({
       folder: yield* LeanLogStore.own(lean),
