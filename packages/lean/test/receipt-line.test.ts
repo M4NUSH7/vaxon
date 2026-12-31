@@ -36,15 +36,21 @@ async function start(lean: Record<string, unknown>, options: { files?: Record<st
   return { provider, tool }
 }
 
-async function logged(project: string) {
+async function logged(project: string): Promise<LeanLines.Line[]> {
   const folder = path.join(project, ".lean/sessions")
   if (!existsSync(folder)) return []
   const lines = new Map<string, LeanLines.Line>()
-  for (const name of await readdir(folder))
-    for (const row of (await readFile(path.join(folder, name), "utf8")).split("\n").filter(Boolean)) {
+  for (const name of await readdir(folder)) {
+    const text = await readFile(path.join(folder, name), "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error
+    })
+    // A session's file gets its final name with the title, so a listed name can be gone: then the folder is read again.
+    if (text === undefined) return logged(project)
+    for (const row of text.split("\n").filter(Boolean)) {
       const line = Option.getOrThrow(LeanLines.decode(row))
       lines.set(`${line.session}/${line.id}`, line)
     }
+  }
   return [...lines.values()]
 }
 

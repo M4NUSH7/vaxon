@@ -10,7 +10,8 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
   const cleanups: Array<() => void> = []
   const watching = new Set<Promise<void>>()
   return {
-    read: async (entrypoint: string) => {
+    // [lean] `allowed` is asked when the files are read and nothing of them has run yet
+    read: async (entrypoint: string, allowed?: () => Promise<boolean>) => {
       await Promise.all(watching)
       const previous = sources.get(entrypoint)
       if (previous && [...previous.files].every(([file, item]) => item.digest === digest(file, item.directory)))
@@ -36,6 +37,12 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
         track,
       )
       if (prepared.dispose) cleanups.push(prepared.dispose)
+      // [lean] what is imported is what `allowed` said yes to: the files are compared again, with no wait before the import
+      if (
+        allowed &&
+        (!(await allowed()) || [...files].some(([file, item]) => item.digest !== digest(file, item.directory)))
+      )
+        throw new SourceNotAllowed()
       // Cache the attempt before evaluating it: unchanged failing modules must
       // not repeat import-time effects on every filesystem notification.
       const loaded = prepared.load().then((module) => ({ version: prepared.version, module }))
@@ -46,6 +53,13 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
       for (const cleanup of cleanups.splice(0)) cleanup()
       sources.clear()
     },
+  }
+}
+
+// [lean] nothing was imported
+export class SourceNotAllowed extends Error {
+  constructor() {
+    super("The plugin changed before it was loaded")
   }
 }
 

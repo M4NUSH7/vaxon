@@ -51,19 +51,26 @@ async function until<A>(read: () => Promise<A>, done: (value: A) => boolean) {
 }
 
 /** The last state of each action of every session file. */
-async function logged(project: string) {
+async function logged(project: string): Promise<LeanLines.Line[]> {
   const folder = path.join(project, ".lean/sessions")
   if (!existsSync(folder)) return []
   const lines = new Map<string, LeanLines.Line>()
-  for (const name of await readdir(folder))
-    for (const row of (await readFile(path.join(folder, name), "utf8")).split("\n").filter(Boolean)) {
+  for (const name of await readdir(folder)) {
+    const text = await readFile(path.join(folder, name), "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error
+    })
+    // A session's file gets its final name with the title, so a listed name can be gone: then the folder is read again.
+    if (text === undefined) return logged(project)
+    for (const row of text.split("\n").filter(Boolean)) {
       const line = Option.getOrThrow(LeanLines.decode(row))
       lines.set(`${line.session}/${line.id}`, line)
     }
+  }
   return [...lines.values()].toSorted((left, right) => left.seq - right.seq)
 }
 
-const stops = (count: number) => (lines: LeanLines.Line[]) => lines.filter((line) => line.kind === "stop").length >= count
+const stops = (count: number) => (lines: LeanLines.Line[]) =>
+  lines.filter((line) => line.kind === "stop").length >= count
 const of = <K extends LeanLines.Kind>(lines: readonly LeanLines.Line[], kind: K) =>
   lines.filter((line): line is LeanLines.Of<K> => line.kind === kind)
 
@@ -170,12 +177,19 @@ test("a title that arrives after the end of the turn is logged as ok and counts 
 })
 
 test("the settings in a session file name their variables, never what those stand for", async () => {
-  const deny = (...names: string[]) => ({ log: { enabled: true }, router: { deny: ["{env:LEAN_TEST_PLAIN}", ...names] } })
+  const deny = (...names: string[]) => ({
+    log: { enabled: true },
+    router: { deny: ["{env:LEAN_TEST_PLAIN}", ...names] },
+  })
   const { provider, tool, rpc } = await start(deny(), { env: { LEAN_TEST_PLAIN: "value-of-a-plain-name" } })
   provider.script([{ text: "done" }])
   await tool.prompt(await tool.createSession(), "hello")
   await until(() => logged(tool.project), stops(1))
-  const answer = await rpc("set", { target: "user", path: ["router", "deny"], value: ["{env:LEAN_TEST_PLAIN}", "test/other"] })
+  const answer = await rpc("set", {
+    target: "user",
+    path: ["router", "deny"],
+    value: ["{env:LEAN_TEST_PLAIN}", "test/other"],
+  })
   expect(answer.problems).toEqual([])
   const system = await until(
     async () => of(await logged(tool.project), "system"),
@@ -311,14 +325,22 @@ test("a folder and a subfolder of one project keep one index, also when old sess
   await utimes(old, new Date(0), new Date(0))
   const sub = await tool.createSession({ location: { directory: path.join(tool.project, "sub") } })
   await tool.prompt(sub, "two")
-  await until(async () => existsSync(old), (there) => !there)
+  await until(
+    async () => existsSync(old),
+    (there) => !there,
+  )
   const after = await tool.createSession()
   await tool.prompt(after, "three")
   await until(() => logged(tool.project), stops(3))
   await tool.end()
   const index = LeanSqlite.open(path.join(tool.project, ".lean/index.db"))
   open.push(index.close)
-  expect(index.all("SELECT id FROM sessions").map((row) => row.id).toSorted()).toEqual([root, sub, after].toSorted())
+  expect(
+    index
+      .all("SELECT id FROM sessions")
+      .map((row) => row.id)
+      .toSorted(),
+  ).toEqual([root, sub, after].toSorted())
 })
 
 const indexed = (project: string) => {

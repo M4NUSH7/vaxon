@@ -2443,7 +2443,7 @@
     "packages/tui/test/context/theme.test.tsx": 4,
     "packages/tui/test/continue-startup.test.tsx": 5,
     "packages/tui/test/copy-session-id.test.tsx": 3,
-    "packages/tui/test/dialog-trust.test.tsx": 25,
+    "packages/tui/test/dialog-trust.test.tsx": 28,
     "packages/tui/test/editor.test.ts": {
       "tests": 5,
       "skipped": [
@@ -4149,7 +4149,7 @@
     "packages/tui/test/context/theme.test.tsx": 4,
     "packages/tui/test/continue-startup.test.tsx": 5,
     "packages/tui/test/copy-session-id.test.tsx": 3,
-    "packages/tui/test/dialog-trust.test.tsx": 25,
+    "packages/tui/test/dialog-trust.test.tsx": 28,
     "packages/tui/test/editor.test.ts": 5,
     "packages/tui/test/feature-plugins/diff-viewer-file-tree-utils.test.ts": 16,
     "packages/tui/test/feature-plugins/goal.test.tsx": 2,

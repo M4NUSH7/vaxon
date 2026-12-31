@@ -172,7 +172,14 @@ test("with the real checks, a failed check is still a fact after its repair was 
   const receipts = async () => {
     const folder = path.join(tool.project, ".lean/sessions")
     const files = await Array.fromAsync(new Bun.Glob("*.jsonl").scan({ cwd: folder, absolute: true }))
-    return (await Promise.all(files.map((file) => Bun.file(file).text()))).join("").match(/"state":"not_run"/g)
+    // A listed file can be gone, since it gets its final name with the title: then the loop below looks again.
+    const texts = await Promise.all(files.map((file) => Bun.file(file).text())).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error
+        return []
+      },
+    )
+    return texts.join("").match(/"state":"not_run"/g)
   }
   while (!(await receipts())) await Bun.sleep(50)
   await compact(session)

@@ -1,1 +1,1 @@
-export { createPluginSources } from "@vaxon/plugin/source"
+export { createPluginSources, SourceNotAllowed } from "@vaxon/plugin/source"

@@ -47,7 +47,7 @@ import {
   type LocalPluginDirectories,
   type ProjectTrust,
 } from "./discovery"
-import { createPluginSources } from "./source"
+import { createPluginSources, SourceNotAllowed } from "./source"
 import { isMissingPath } from "../util/config-directories"
 import { createMarkdownRenderer } from "./markdown"
 import { useLog, type LogTags } from "../context/log"
@@ -306,10 +306,10 @@ export function PluginProvider(
   // [lean] one cache for each plugin of the project, so a refused import can be thrown away without the others
   const guarded = new Map<string, ReturnType<typeof createPluginSources>>()
   const refused: Array<ReturnType<typeof createPluginSources>> = []
-  const readGuarded = (entrypoint: string) => {
+  const readGuarded = (entrypoint: string, allowed?: () => Promise<boolean>) => {
     const cache = guarded.get(entrypoint) ?? createPluginSources(watcher.wait)
     guarded.set(entrypoint, cache)
-    return cache.read(entrypoint)
+    return cache.read(entrypoint, allowed)
   }
   const refuse = (entrypoint: string) => {
     const cache = guarded.get(entrypoint)
@@ -795,11 +795,18 @@ async function resolvePlugin(
   // Content remains stable across the several mtimes one save may expose to
   // filesystem watchers, while the generation keeps reverted modules fresh.
   let source = local
-    ? await trace("read", { reconciliation, target: spec, entrypoint }, () => reader.read(entrypoint))
+    ? await trace("read", { reconciliation, target: spec, entrypoint }, () =>
+        // [lean] asked once more between reading the files and their import
+        reader.read(entrypoint, reader.unchanged).catch((error) => {
+          if (error instanceof SourceNotAllowed) return undefined
+          throw error
+        }),
+      )
     : {
         version: entrypoint,
         module: await trace("load", { reconciliation, target: spec, entrypoint }, () => Host.load(entrypoint)),
       }
+  if (!source) return { status: "held" as const }
   while (true) {
     if (await changed()) {
       // What this round imported is thrown away; a version that already runs stays cached.
@@ -810,7 +817,8 @@ async function resolvePlugin(
     if (previous && previous.version === version && sameOptions(previous.options, options))
       return { status: "unchanged" as const, plugin: previous.plugin, version }
     const mod = source.module
-    if (local) {
+    // [lean] a second read would import what changed after the check; that check has compared the files already
+    if (local && !reader.unchanged) {
       const observed = await reader.read(entrypoint)
       // In-place saves can change the file between hashing and import. Retry
       // so setup always runs under the generation of the imported bytes.

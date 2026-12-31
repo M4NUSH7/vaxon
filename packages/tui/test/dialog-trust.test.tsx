@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { readFile, rm } from "node:fs/promises"
 import path from "node:path"
 import { LeanSettings } from "@vaxon/lean/settings"
 import { LeanTrust } from "@vaxon/lean/trust/index"
+import * as Discovery from "../src/plugin/discovery"
 import { splitPluginDirectories, theirs } from "../src/plugin/discovery"
 import { createThemeSource } from "../src/context/theme"
 import { foreignDirectories } from "../src/util/config-directories"
@@ -386,6 +387,58 @@ test("a plugin outside the project folder does not load from files changed after
   await Bun.sleep(500)
   expect(await ran("theirs-changed")).toBe(0)
 })
+
+for (const [name, back] of [
+  ["the check before the last one ahead of its import", 1],
+  ["the last check ahead of its import", 0],
+  ["the check that follows its import", undefined],
+] as const)
+  test(`a plugin that changes right after a check does not run: ${name}`, async () => {
+    const { state, event, shows, ran, yes, work, mark } = await project({ approved: true })
+    await until(async () => (await ran("theirs")) === 1)
+    await Bun.sleep(500)
+
+    const file = path.join(work, ENTRY)
+    const real = Discovery.contentOf
+    let looks = 0
+    let ended = async () => {}
+    const look = spyOn(Discovery, "contentOf").mockImplementation(async (...input) => {
+      const content = await real(...input)
+      looks++
+      await ended()
+      return content
+    })
+    open.push(async () => look.mockRestore())
+
+    // One change with nothing in its way says how many looks at the files come before an import.
+    let before = 0
+    ended = async () => {
+      if ((await ran("theirs-first")) === 0) before = looks
+    }
+    await Bun.write(file, code("theirs-first", mark))
+    await until(async () => (await ran("theirs-first")) === 1)
+    await Bun.sleep(500)
+    expect(before).toBeGreaterThan(1)
+
+    looks = 0
+    let changed = false
+    ended = async () => {
+      if (changed || (back === undefined ? (await ran("theirs-approved")) === 0 : looks !== before - back)) return
+      changed = true
+      state.question = question("two", { changed: true, project: work, files: [file] })
+      await Bun.write(file, code("theirs-changed", mark))
+    }
+    await Bun.write(file, code("theirs-approved", mark))
+    await until(() => changed)
+    await Bun.sleep(500)
+    expect(await ran("theirs-changed")).toBe(0)
+    expect(await ran("theirs-approved")).toBe(back === undefined ? 1 : 0)
+
+    event()
+    await shows("This project's settings changed")
+    await yes()
+    await until(async () => (await ran("theirs-changed")) === 1)
+  })
 
 /** At import the module changes a file of its own folder, so that its yes is for something else when it starts. */
 const changesAtImport = (mark: string) => ({
