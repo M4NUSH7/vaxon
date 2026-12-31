@@ -38,10 +38,14 @@ const log: Register = Effect.fnUntraced(function* (lean) {
   const summary = (id: string): SessionSummary => {
     const own = of(id)
     const calls = own.filter((line) => line.kind === "model")
+    // A subagent and a run of the memory agent are known by their start lines, as in the real log.
+    const start = own.find((line) => line.kind === "system" && line.event === "start")
     return {
       id,
       file: `${id}.jsonl`,
-      title: titles.get(id) ?? id,
+      title: titles.get(id) ?? start?.name ?? id,
+      ...(start ? { agent: start.agent } : {}),
+      ...(start?.detail ? { parent: start.detail } : {}),
       startedAt: own[0]!.at,
       configHash: "test",
       harness: "test",

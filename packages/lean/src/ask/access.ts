@@ -45,7 +45,7 @@ export function make(lean: Pick<Lean, "ctx" | "folders">, caller: Caller): Acces
       .pipe(
         Effect.as(true),
         // Only a rule against it or a no with a reason; a plain no ends the step, as with every tool.
-        Effect.catch(() => Effect.succeed(false)),
+        Effect.orElseSucceed(() => false),
       )
 
   const decide = Effect.fnUntraced(function* (target: string) {

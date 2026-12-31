@@ -8,6 +8,7 @@ import { LeanLines } from "../src/lines"
 import { LeanLogStore } from "../src/log/store"
 import { CHECKS } from "../src/origin"
 import { DEFAULTS } from "../src/settings"
+import { LeanSql } from "../src/sql"
 import { LeanSqlite } from "../src/sqlite"
 import { FakeProvider } from "../src/testing/provider"
 import { TestTool } from "../src/testing/tool"
@@ -285,4 +286,78 @@ test("a folder and a subfolder of one project keep one index, also when old sess
   const index = LeanSqlite.open(path.join(tool.project, ".lean/index.db"))
   open.push(index.close)
   expect(index.all("SELECT id FROM sessions").map((row) => row.id).toSorted()).toEqual([root, sub, after].toSorted())
+})
+
+const indexed = (project: string) => {
+  const warnings: string[] = []
+  const folders = { project, lean: path.join(project, ".lean"), data: path.join(project, ".data") }
+  const settings = () => ({ ...DEFAULTS, trust: { enabled: false } })
+  const folder = LeanFolder.make({ folders, settings }, (line) => warnings.push(line))
+  const store = LeanLogStore.make({ folder, warn: (message) => warnings.push(message) })
+  open.push(store.close)
+  return { store, folder, warnings }
+}
+
+test("the list of sessions names who started a subagent, and which agent a session is of", async () => {
+  const decider = { type: "decision", package: "@vaxon/ai/providers/openai-compatible/decisions" }
+  const models = { providers: { test: { models: { "test-decision": decider } } } }
+  const lean = {
+    log: { enabled: true },
+    memory: { enabled: true, triggers: { min_new_events: 1 } },
+    agents: { enabled: true },
+    decision: { chain: ["test/test-decision"] },
+  }
+  const { provider, tool } = await start(lean, { files: { "vaxon.json": JSON.stringify(models) } })
+  const answers = [
+    { tools: [{ name: "subagent", input: { agent: "explore", description: "Look", prompt: "look around" } }] },
+  ]
+  provider.script((request) => {
+    if (request.kind === "title") return { text: "A title" }
+    if (request.kind === "decision") return {}
+    const said = JSON.stringify(request.body.messages)
+    if (said.includes("You are a subagent")) return { text: "Found nothing" }
+    return answers.shift() ?? { text: "done" }
+  })
+  const session = await tool.createSession()
+  await tool.prompt(session, "please look around")
+  // Read beside the tool, as another reader of the index would.
+  const rows = async () => {
+    const file = path.join(tool.project, ".lean/index.db")
+    if (!existsSync(file)) return []
+    const database = LeanSqlite.open(file, { readonly: true })
+    const found = database.all("SELECT * FROM sessions")
+    database.close()
+    return found
+  }
+  const listed = await until(rows, (all) => all.length >= 3)
+
+  expect(listed.find((item) => item.id === session)).toMatchObject({ parent: null, agent: "main" })
+  expect(listed.filter((item) => item.parent === session).map((item) => item.agent)).toEqual(["explore"])
+  expect(listed.filter((item) => item.agent === "memory").map((item) => item.parent)).toContain(null)
+})
+
+test("an index from before sessions had parents is read and written without an error", async () => {
+  const { tool } = await start(undefined)
+  const { store, folder, warnings } = indexed(tool.project)
+  folder.prepare("sessions")
+  const database = LeanSqlite.open(folder.database("index.db"))
+  database.exec(LeanSql.INDEX)
+  database.run(
+    "INSERT INTO sessions (id, file, title, started_at, config_hash, harness) VALUES (?, ?, ?, ?, ?, ?)",
+    "ses_old",
+    "sessions/old.jsonl",
+    "Old",
+    1,
+    "c",
+    "h",
+  )
+  database.close()
+
+  expect(store.sessions()).toMatchObject([{ id: "ses_old", title: "Old" }])
+  expect(store.sessions()[0]).not.toHaveProperty("parent")
+  expect(store.sessions()[0]).not.toHaveProperty("agent")
+  const base = { session: "ses_new", agent: "explore", kind: "system", event: "start", status: "ok" } as const
+  store.write({ ...base, name: "New", detail: "ses_old" })
+  expect(store.sessions().at(-1)).toMatchObject({ id: "ses_new", parent: "ses_old", agent: "explore" })
+  expect(warnings).toEqual([])
 })

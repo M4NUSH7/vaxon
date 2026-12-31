@@ -373,3 +373,93 @@ export default { id: "slow", async setup() {
     await Bun.write(path.join(tool.home, "go"), "")
   }
 })
+
+/** Signs the provider "sub" in, as a subscription does, without a key. */
+const SIGN_IN = `export default { id: "sign-in", async setup(ctx) {
+  await ctx.integration.transform((editor) => {
+    editor.method.update({
+      integrationID: "sub",
+      method: { id: "browser", type: "oauth", label: "Sign in" },
+      authorize: async () => ({
+        url: "https://sign-in.invalid",
+        instructions: "",
+        mode: "auto",
+        callback: Promise.resolve({
+          type: "oauth", methodID: "browser", access: "access", refresh: "refresh", expires: Date.now() + 3_600_000,
+        }),
+      }),
+    })
+  })
+} }
+`
+
+test("a signed-in model without a price is chosen, and left out once it refuses", async () => {
+  const state = { refuses: false }
+  const answer = (request: FakeProvider.Request) =>
+    request.kind === "decision"
+      ? { chances: { "sub/plan": 0.99 } }
+      : state.refuses && request.body.model === "plan"
+        ? { status: 402, text: "usage limit reached" }
+        : { text: "done" }
+  const provider = FakeProvider.start(answer)
+  open.push(provider.stop)
+  const paid = provider.settings(["default", "strong"], ["test-decision"]) as { models: Record<string, any> }
+  const sub = provider.settings(["plan"]) as { models: Record<string, any> }
+  paid.models.strong.cost = { input: 1, output: 1 }
+  delete sub.models.plan.cost
+  const tool = await TestTool.start({
+    userFiles: { "plugins/sign-in/index.ts": SIGN_IN },
+    settings: {
+      model: "test/default",
+      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      providers: { test: paid, sub },
+      lean: {
+        router: { mode: "auto", strong: "test/strong", allowed: ["sub/plan", "test/strong"] },
+        decision: { chain: ["test/test-decision"] },
+      },
+    },
+    env: { LEAN_TEST_ROUTE: "real" },
+    preload: path.join(import.meta.dir, "fixture/router-attach/stubs.ts"),
+  })
+  open.push(tool.stop)
+  const first = await tool.createSession()
+  // Before the sign-in the model has no known price.
+  await tool.prompt(first, "add a button")
+  expect(models(provider)).toEqual(["strong"])
+  await tool.api("POST", `/api/integration/sub/connect/oauth?${at(tool)}`, { methodID: "browser", inputs: {} })
+  const connected = async () => (await tool.api("GET", `/api/integration/sub?${at(tool)}`)).data.connections.length > 0
+  await until(connected)
+  await tool.prompt(await tool.createSession(), "add a button")
+  expect(models(provider).at(-1)).toBe("plan")
+  state.refuses = true
+  const session = await tool.createSession()
+  await tool.prompt(session, "add a button").catch(() => undefined)
+  state.refuses = false
+  await Bun.sleep(1_000)
+  await tool.prompt(session, "add another button")
+  expect(models(provider).at(-1)).toBe("strong")
+})
+
+test("with the router off and the limits on a model picked by hand stops at a used up project budget", async () => {
+  const provider = FakeProvider.start((request) => ({
+    text: "done",
+    ...(request.kind === "work" ? { usage: { input: 10_000, output: 0 } } : {}),
+  }))
+  open.push(provider.stop)
+  const test = provider.settings(["default"]) as { models: Record<string, any> }
+  test.models.default.cost = { input: 200, output: 200 }
+  const tool = await TestTool.start({
+    settings: {
+      model: "test/default",
+      providers: { test },
+      // One message of 10,000 tokens costs $2.
+      lean: { log: { enabled: true }, limits: { enabled: true }, budget: { per_task: 100, per_project: 1 } },
+    },
+  })
+  open.push(tool.stop)
+  await tool.prompt(await tool.createSession(), "add a button")
+  await until(async () => (await attempts(tool)).some((attempt) => attempt.endedAt !== undefined))
+  const run = await tool.run(["run", "--server", tool.url, "--model", "test/default", "hello"])
+  expect(run.code).not.toBe(0)
+  expect(work(provider)).toHaveLength(1)
+})

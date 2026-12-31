@@ -152,8 +152,7 @@ test("the agent reads which fact it can use and which it has to check, as the fi
 
   const look = async () => {
     const seen = provider.requests.length
-    const code = 'return await tools.memory({ query: "which port" })'
-    provider.script([{ tools: [{ name: "execute", input: { code } }] }, { text: "done" }])
+    provider.script([{ tools: [{ name: "memory", input: { query: "which port" } }] }, { text: "done" }])
     await tool.prompt(await tool.createSession({ title: "Port" }), "which port?")
     const asked = provider.requests.slice(seen).filter((request) => request.kind === "work")
     return JSON.stringify(asked.at(-1)!.body.messages)

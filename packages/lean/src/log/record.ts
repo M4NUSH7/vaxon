@@ -174,6 +174,7 @@ export function make(lean: Lean, store: Store, publish: (line: LeanLines.Line) =
       yield* system(session, state, "start", {
         id: `start:${session}`,
         name: info?.title ?? "session",
+        ...(parent ? { detail: parent } : {}),
         harness: version(),
         configHash: hash(settings),
         settings: lean.shown(),
@@ -257,7 +258,8 @@ export function make(lean: Lean, store: Store, publish: (line: LeanLines.Line) =
     detail?: string,
   ) {
     for (const [id, entry] of [...running]) {
-      if (entry.session !== session || id.startsWith("title:")) continue
+      // Also a title that did not arrive; one that comes later still renames the session.
+      if (entry.session !== session) continue
       yield* finish(id, { status: entry.kind === "approval" ? "refused" : "failed" })
     }
     if (state.files.size > 0) yield* changed(session, state, "ok")
@@ -283,7 +285,11 @@ export function make(lean: Lean, store: Store, publish: (line: LeanLines.Line) =
     })
   })
 
-  const handle = Effect.fnUntraced(function* (event: { readonly type: string; readonly data: any }) {
+  const handle = Effect.fnUntraced(function* (event: {
+    readonly type: string
+    readonly data: any
+    readonly metadata?: Readonly<Record<string, unknown>>
+  }) {
     const data = event.data
     const session: string = data.sessionID
     if (event.type === "session.created") {
@@ -508,7 +514,7 @@ export function make(lean: Lean, store: Store, publish: (line: LeanLines.Line) =
         yield* finish(data.requestID, {
           status: data.reply === "reject" ? "refused" : "ok",
           answer: data.reply,
-          by: "user",
+          by: event.metadata?.["vaxon.answered"] === "automatic" ? "automatic" : "user",
           waitedMs: Math.max(0, Date.now() - entry.at!),
         })
         return

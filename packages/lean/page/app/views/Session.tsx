@@ -6,7 +6,7 @@ import { EmptyState } from "@/registry/empty-state/empty-state"
 import { StatusPill } from "@/registry/status-pill/status-pill"
 import { Panel, Shell, ShellHeader } from "@/registry/surface/surface"
 import type { Gap } from "../../messages"
-import { duration, fmtClock, fmtDate, fmtMs, fmtNum, fmtUsd, isProblem, type Event, type Status } from "../data"
+import { duration, family, fmtClock, fmtDate, fmtMs, fmtNum, fmtUsd, isProblem, type Event, type Status } from "../data"
 import { useEvents, useStore } from "../store"
 import { Empty, EventDetail, KIND_ICON, price, RECEIPT, StatusMark } from "../ui"
 import { Lanes } from "./Lanes"
@@ -146,12 +146,27 @@ export default function Session() {
   const older = sessions[place + 1]
   const newer = sessions[place - 1]
   const steps = events ?? []
+  // Money and tokens of its subagents count here too; the numbers over days and the project take each session once.
+  const members = family(sessions, session.id)
+  const total = (read: (item: typeof session) => number) => members.reduce((sum, item) => sum + read(item), 0)
+  const paid = total((item) => item.costUsd)
   const count = (status: Status) => steps.filter((event) => event.status === status).length
   const model = steps.findLast((event) => event.line.kind === "model" && event.line.purpose === "work")?.line
   const stats = [
-    ["Cost", fmtUsd(session.costUsd), price(session.costUsd, session.listUsd)],
+    [
+      "Cost",
+      fmtUsd(paid),
+      price(
+        paid,
+        total((item) => item.listUsd),
+      ),
+    ],
     ["Duration", fmtMs(session.durationMs ?? duration(steps)), `${steps.length} steps`],
-    ["Tokens", fmtNum(session.tokens), `${session.agents} ${session.agents === 1 ? "subagent" : "subagents"}`],
+    [
+      "Tokens",
+      fmtNum(total((item) => item.tokens)),
+      `${session.agents} ${session.agents === 1 ? "subagent" : "subagents"}`,
+    ],
     [
       "Problems",
       String(steps.filter((event) => isProblem(event.status)).length),

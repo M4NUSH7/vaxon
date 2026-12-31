@@ -7,6 +7,10 @@ import type { Asked, Entry, Kind, Line, Option, Outcome, Point, Receipt, Source,
 /** One session as the list shows it: a row of the `sessions` table. */
 export interface SessionSummary {
   readonly id: string
+  /** The session whose agent started this one. */
+  readonly parent?: string
+  /** The agent the session began with. */
+  readonly agent?: string
   readonly file: string
   readonly title: string
   readonly startedAt: number
@@ -124,6 +128,17 @@ export interface Candidate {
   readonly connected: boolean
   /** How full the tightest window of a subscription is, 0 to 1; missing for a paid key. */
   readonly allowanceUsed?: number
+  /** What rewriting the running conversation into this model's cache costs. */
+  readonly switchUsd?: number
+}
+
+// [SOT:seam:sign-in] a provider signed in without a key, whose models without a price are a subscription
+export interface SignIn {
+  readonly providerID: string
+  /** With `used` 0 it is an allowance of the host that nothing fills. */
+  readonly window: "rolling"
+  readonly used: number
+  readonly signIn: true
 }
 
 export interface Task {
@@ -196,6 +211,8 @@ export interface Route {
   readonly risk: "normal" | "high"
   readonly at: number
   readonly decisionId?: string
+  /** The models that were left out for want of a price or a score. */
+  readonly leftOut?: string
 }
 
 // [SOT:seam:router] what the router chose; implemented by the router's attach part

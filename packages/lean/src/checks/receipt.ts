@@ -40,6 +40,18 @@ export function of(input: Input): Receipt {
   }
 }
 
+/** The one line a person sees at the end of a turn; the model never reads it. */
+export function line(receipt: Receipt) {
+  const failed = receipt.checks.filter((check) => check.state === "failed" || check.state === "timeout")
+  const why = [
+    ...(failed.length ? [`failed: ${failed.map((check) => check.command).join(", ")}`] : []),
+    ...(receipt.why ? [receipt.why] : []),
+  ].join("; ")
+  const weakened = receipt.weakened.length ? `; tests removed or weakened: ${receipt.weakened.join(", ")}` : ""
+  // Commands and file names come from the project: no control character of theirs reaches a terminal.
+  return `Checks: ${receipt.verdict}${why ? `: ${why}` : ""}${weakened}`.replace(/\p{Cc}+/gu, " ")
+}
+
 /** The end of a long output: where a test run names what failed. */
 export const tail = (text: string, length: number) => (text.length > length ? `…${text.slice(-length)}` : text)
 

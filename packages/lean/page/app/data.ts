@@ -42,6 +42,24 @@ export interface Event {
   readonly line: Line
 }
 
+/** The session the live page follows: the newest one no agent started and that is not the memory agent's. */
+export function newest(sessions: readonly SessionSummary[], memory: string | undefined) {
+  const own = sessions.filter((session) => session.agent === undefined || session.agent !== memory)
+  // When the session that started them is gone, one of a subagent is better than none.
+  return own.find((session) => !session.parent) ?? own[0]
+}
+
+/** What the view of a session shows: itself and, when no agent started it, all its subagents and theirs. */
+export function family(sessions: readonly SessionSummary[], id: string): readonly SessionSummary[] {
+  const first = sessions.find((session) => session.id === id)
+  if (!first || first.parent) return first ? [first] : []
+  const found = new Map([[id, first]])
+  // The loop also reaches what it adds itself, so it goes down every level.
+  for (const parent of found.keys())
+    for (const session of sessions) if (session.parent === parent) found.set(session.id, session)
+  return [...found.values()]
+}
+
 export interface History {
   readonly session: SessionSummary
   readonly events: readonly Event[]
@@ -190,7 +208,8 @@ export function events(lines: readonly Line[], now: number): readonly Event[] {
       at: line.at - start,
       took: line.took ?? (line.status === "running" ? Math.max(0, now - line.at) : 0),
       status: line.status,
-      detail: line.detail ?? own.detail,
+      // The start line of a subagent's session keeps the id of its parent there, which is nothing to read.
+      detail: line.kind === "system" && line.event === "start" ? own.detail : (line.detail ?? own.detail),
       input: own.input,
       output: own.output,
       facts: (own.facts ?? []).flatMap(([name, value]) => (value ? [[name, value] as const] : [])),

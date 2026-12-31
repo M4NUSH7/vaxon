@@ -40,7 +40,12 @@ async function start(lean: Record<string, unknown> = LEAN) {
       const call = queued.shift()
       return call ? { tools: [call] } : { text: "done" }
     }
-    const chances = Object.keys(request.body.questions ?? {}).map((name) => [name, 0.9])
+    // A part of a text that holds the fact counts most, so that an answer shows it whenever a source hands it over.
+    const texts = (request.body as { state?: { texts?: { text: string }[] } }).state?.texts ?? []
+    const chances = Object.keys(request.body.questions ?? {}).map((name) => {
+      const text = texts[Number(/^text(\d+)\./.exec(name)?.[1]) - 1]?.text
+      return [name, text?.includes("stored in SQLite") ? 0.95 : 0.9]
+    })
     return { chances: Object.fromEntries(chances) }
   })
   open.push(provider.stop)
@@ -171,6 +176,21 @@ test("memory and ask are offered directly, and neither when its switch is off", 
   const off = await (await start({})).run("build")
   expect(off.offered).not.toContain("memory")
   expect(off.offered).not.toContain("ask")
+})
+
+test("an agent without memory does not get a fact from the log of a session that looked it up", async () => {
+  const { run, remember } = await start()
+  await remember()
+  let earlier = ""
+  const looked = await run("build", async (session) => {
+    earlier = session
+    return [{ name: "memory", input: { query: "where is the index" } }]
+  })
+  expect(looked.told[0]).toContain(FACT)
+  const got = await run("asker", async () => [ask({ queries: [`${earlier} where is the index`], source: "log" })])
+  expect(got.told).toHaveLength(1)
+  expect(got.told[0]).not.toContain("stored in SQLite")
+  expect(got.told[0]).toContain("name: memory")
 })
 
 const PUMP = "The pump starts at 7 bar"

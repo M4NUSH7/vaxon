@@ -105,6 +105,9 @@ export function summary(id: string, file: string, lines: readonly Line[]): Sessi
   const endedAt = lines.reduce((latest, line) => Math.max(latest, line.at + (line.took ?? 0)), startedAt)
   return {
     id,
+    // The start line of a subagent's session names the session that started it.
+    ...(start?.detail ? { parent: start.detail } : {}),
+    ...(start ? { agent: start.agent } : {}),
     file,
     title: start?.name ?? "session",
     startedAt,
@@ -172,13 +175,14 @@ export function make(options: Options) {
   function saveSession(connection: Connection, row: SessionSummary) {
     connection.run(
       `INSERT INTO sessions (id, file, title, started_at, duration_ms, branch, git_commit, config_hash, harness, cost_usd,
-         list_usd, tokens, agents, failures, timeouts, receipt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         list_usd, tokens, agents, failures, timeouts, receipt, parent, agent)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET file = excluded.file, title = excluded.title, started_at = excluded.started_at,
          duration_ms = excluded.duration_ms, branch = excluded.branch, git_commit = excluded.git_commit,
          config_hash = excluded.config_hash, harness = excluded.harness, cost_usd = excluded.cost_usd,
          list_usd = excluded.list_usd, tokens = excluded.tokens, agents = excluded.agents,
-         failures = excluded.failures, timeouts = excluded.timeouts, receipt = excluded.receipt`,
+         failures = excluded.failures, timeouts = excluded.timeouts, receipt = excluded.receipt,
+         parent = excluded.parent, agent = excluded.agent`,
       row.id,
       row.file,
       row.title,
@@ -195,6 +199,8 @@ export function make(options: Options) {
       row.failures,
       row.timeouts,
       row.receipt ?? null,
+      row.parent ?? null,
+      row.agent ?? null,
     )
   }
 
@@ -259,6 +265,13 @@ export function make(options: Options) {
     )
   }
 
+  /** An index made before sessions had a parent and an agent gets the columns; its rows stay without them. */
+  function widen(connection: Connection) {
+    const known = new Set(connection.all("SELECT name FROM pragma_table_info('sessions')").map((row) => row.name))
+    for (const column of ["parent", "agent"])
+      if (!known.has(column)) connection.exec(`ALTER TABLE sessions ADD COLUMN ${column} TEXT`)
+  }
+
   /** Adds the sessions whose files the index does not know, all of them when it is new. */
   function catchUp(connection: Connection) {
     const listed = new Map(connection.all("SELECT id, file FROM sessions").map((row) => [row.id, row.file as string]))
@@ -308,6 +321,7 @@ export function make(options: Options) {
         connection.transaction(() => {
           if (connection.all("SELECT 1 FROM sqlite_master WHERE name = 'sessions'").length === 0)
             connection.exec(LeanSql.INDEX)
+          widen(connection)
           catchUp(connection)
         })
         return { connection, file: current() }
@@ -471,6 +485,8 @@ export function make(options: Options) {
           .all("SELECT * FROM sessions ORDER BY started_at, id")
           .map((row) => ({
             id: row.id as string,
+            ...(row.parent === null ? {} : { parent: row.parent as string }),
+            ...(row.agent === null ? {} : { agent: row.agent as string }),
             file: row.file as string,
             title: row.title as string,
             startedAt: row.started_at as number,

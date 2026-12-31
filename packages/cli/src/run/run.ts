@@ -1,4 +1,5 @@
 import { LeanPick } from "@vaxon/lean/pick"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 import { Service, type Endpoint } from "@vaxon/client/effect/service"
 import { Vaxon, type SessionMessageAssistantTool } from "@vaxon/client/promise"
 import { FSUtil } from "@vaxon/util/fs-util"
@@ -145,6 +146,8 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     auto: input.auto ?? false,
     standalone: input.server.standalone ?? false,
     signal,
+    // [lean] from the settings that the line about trust asked for, without a request of its own
+    checks: () => LeanTrustLine.checks(target.location.directory),
     renderTool: (part) => renderTool(part, target.location.directory),
     renderToolError: (part) => renderToolError(part, target.location.directory),
   }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))

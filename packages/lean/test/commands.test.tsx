@@ -56,6 +56,7 @@ test("each command is there while its own switch is on", async () => {
       router: { mode: "log" },
       checks: { mode: "report" },
       memory: { enabled: true },
+      decision: { chain: ["demo/model"] },
       observability: { enabled: true },
     }),
   })
@@ -138,6 +139,26 @@ test("/route gives a pick back to the router, and offers it only while there is 
   expect(app.engine.released).toEqual([app.engine.created!.id])
   await app.shows("Route", "until your next message")
   expect(app.frame()).not.toContain(RELEASE)
+})
+
+test("/route names the models that were left out", async () => {
+  const route = { ...BYHAND.route, pickedBy: "router", leftOut: "demo/a (no score), demo/b (no price)" }
+  await using app = await launch({ text: file({ router: { mode: "fixed" } }), status: { route } })
+  await converse(app)
+  await app.command("route", ROUTE)
+  await app.shows("Left out", "demo/a (no score), demo/b (no price)")
+})
+
+test("/route names a project budget that nothing counts, and not one that the log counts", async () => {
+  await using app = await launch({ text: file({ router: { mode: "fixed" } }) })
+  await app.command("route", ROUTE)
+  await app.shows("Budget not counted")
+  await app.choose("Budget not counted", "Route")
+  await app.tells("lean.budget.per_project: nothing counts what is spent")
+  await using counted = await launch({ text: file({ router: { mode: "fixed" }, log: { enabled: true } }) })
+  await counted.command("route", ROUTE)
+  await counted.shows("Spent in this project")
+  await counted.gone("Budget not counted")
 })
 
 test("/route offers no return to the router without a session", async () => {
@@ -287,7 +308,7 @@ test("/receipt shows what was checked, what was not and why, and edits the check
 
 test("/memory shows the number of facts and the last write, and no fact", async () => {
   await using app = await launch({
-    text: file({ log: { enabled: true }, memory: { enabled: true } }),
+    text: file({ decision: { chain: ["demo/model"] }, log: { enabled: true }, memory: { enabled: true } }),
     status: { memory: { facts: 12, rejected: 3, lastWrite: Date.UTC(2020, 5, 15), intact: false } },
   })
   await app.command("memory", MEMORY)
@@ -487,6 +508,7 @@ test("/memory shows and changes the limits of the memory and the hint", async ()
     text: file({
       log: { enabled: true },
       memory: { enabled: true, applies_min: 0.55, conflict_within: 0.12 },
+      decision: { chain: ["demo/model"] },
       ask: { hint: 0.72 },
     }),
   })
@@ -590,7 +612,7 @@ test("the real engine tells the user's own section apart from the project's", as
   } finally {
     await tool.stop()
   }
-}, 60_000)
+})
 
 /** Options of an interface that talks to a real engine. */
 const connected = (tool: TestTool.Tool): Parameters<typeof createAppFixture>[0] => ({
@@ -651,7 +673,7 @@ test("the real engine writes a changed row, keeps the comments and refuses by na
     await tool.stop()
     await provider.stop()
   }
-}, 60_000)
+})
 
 test("the real engine removes a value, keeps the comments and refuses what another value needs", async () => {
   const tool = await TestTool.start({
@@ -693,7 +715,7 @@ test("the real engine removes a value, keeps the comments and refuses what anoth
   } finally {
     await tool.stop()
   }
-}, 60_000)
+})
 
 test("the real engine removes a value above one that is already wrong", async () => {
   const tool = await TestTool.start({
@@ -712,7 +734,7 @@ test("the real engine removes a value above one that is already wrong", async ()
   } finally {
     await tool.stop()
   }
-}, 60_000)
+})
 
 test("in the real interface a pick that was given back stays so, although each message repeats it", async () => {
   const provider = FakeProvider.start(() => ({ text: "done" }))
@@ -759,4 +781,4 @@ test("in the real interface a pick that was given back stays so, although each m
     await tool.stop()
     await provider.stop()
   }
-}, 60_000)
+})

@@ -14,12 +14,14 @@ import type { SessionSummary } from "../../../src/services"
 import {
   agentNames,
   duration,
+  family,
   fmtClock,
   fmtDate,
   fmtMs,
   fmtNum,
   fmtUsd,
   isProblem,
+  newest,
   type Event,
   type Kind,
   type Status,
@@ -340,6 +342,10 @@ function Stream({
 }
 
 function Receipt({ session, events }: { session: SessionSummary; events: readonly Event[] }) {
+  const { sessions } = useStore()
+  const members = family(sessions, session.id)
+  const failures = members.reduce((total, item) => total + item.failures, 0)
+  const timeouts = members.reduce((total, item) => total + item.timeouts, 0)
   const models = new Map<string, { calls: number; paid: number; list: number }>()
   for (const event of events) {
     if (event.line.kind !== "model") continue
@@ -371,9 +377,9 @@ function Receipt({ session, events }: { session: SessionSummary; events: readonl
         }))}
         tokensIn={tokens.reduce((total, item) => total + item.input + item.cacheRead + item.cacheWrite, 0)}
         tokensOut={tokens.reduce((total, item) => total + item.output + item.reasoning, 0)}
-        warnings={session.failures + session.timeouts}
+        warnings={failures + timeouts}
         stamp={session.receipt}
-        note={`${session.failures} failed, ${session.timeouts} timed out`}
+        note={`${failures} failed, ${timeouts} timed out`}
         formatCost={fmtUsd}
         formatTotal={fmtUsd}
         labels={{ headerEyebrow: "Run receipt", formatDuration: fmtMs }}
@@ -388,7 +394,8 @@ export default function Live() {
   const { sessions, look, overview } = useStore()
   const [followed, setFollowed] = useState(NEWEST)
   const [opened, setOpened] = useState<string>()
-  const session = sessions.find((item) => item.id === followed) ?? sessions[0]
+  const memory = overview?.settings.memory.agent
+  const session = sessions.find((item) => item.id === followed) ?? newest(sessions, memory)
   const events = useEvents(session?.id)
   const id = session?.id
   useEffect(() => setOpened(undefined), [id])
@@ -428,7 +435,10 @@ export default function Live() {
             onValueChange={setFollowed}
             options={[
               { value: NEWEST, label: "The newest" },
-              ...sessions.slice(0, 20).map((item) => ({ value: item.id, label: item.title })),
+              ...sessions
+                .filter((item) => item.agent === undefined || item.agent !== memory)
+                .slice(0, 20)
+                .map((item) => ({ value: item.id, label: item.title })),
             ]}
           />
         )}

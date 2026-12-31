@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -37,8 +38,11 @@ const synthetic = testEffect(LayerNode.compile(LayerNode.group([Vcs.node, Bus.no
 
 /** How a folder stands with the user: a question is `open`, was `answered`, or was `never` asked; `off` and `stock` ask nobody. */
 type Yes = "open" | "answered" | "never" | "off" | "stock"
-const trusting = (directory: string, yes: Yes) => {
-  const data = path.join(directory, "..", `${path.basename(directory)}-data`)
+const trusting = (
+  directory: string,
+  yes: Yes,
+  data = path.join(directory, "..", `${path.basename(directory)}-data`),
+) => {
   return [
     Global.node.replace(Global.layerWith({ data })),
     Lean.node.replace(
@@ -1505,6 +1509,7 @@ describe.concurrent("Vcs", () => {
         ...context,
         vcs: { ...context.vcs, transform: vcs.transform, reload: vcs.reload },
       })
+      expect((yield* Global.Service).data).toStartWith(os.tmpdir() + path.sep)
       expect(yield* vcs.info()).toEqual({ branch: {} })
       expect(yield* vcs.base()).toBeNull()
       expect(yield* vcs.branches()).toEqual([])
@@ -1526,7 +1531,8 @@ describe.concurrent("Vcs", () => {
           ]),
           {
             replacements: [
-              ...trusting("/remote/repo", "stock"),
+              // [lean] the repository is made up, so its data folder is in the temp folder
+              ...trusting("/remote/repo", "stock", path.join(os.tmpdir(), `vcs-remote-data-${process.pid}`)),
               Location.node.replace(
                 Layer.succeed(
                   Location.Service,

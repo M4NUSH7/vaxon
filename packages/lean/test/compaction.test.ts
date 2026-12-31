@@ -74,6 +74,7 @@ const everything = {
   compaction_facts: { enabled: true },
   log: { enabled: true },
   checks: { mode: "report" },
+  decision: { chain: ["test/test-decision"] },
   memory: { enabled: true },
 }
 

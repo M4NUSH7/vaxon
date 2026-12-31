@@ -7,6 +7,7 @@ import { Session } from "@vaxon/schema/session"
 import type { SessionModelResolve, SessionPrompt } from "@vaxon/plugin/effect/session"
 import { Cause, Clock, DateTime, Effect } from "effect"
 import type { Lean } from "../../lean.js"
+import { LeanLines } from "../../lines.js"
 import { LeanOrigin } from "../../origin.js"
 import { LeanPick } from "../../pick.js"
 import { LeanSecrets } from "../../secrets.js"
@@ -27,6 +28,12 @@ const LOOK = 50
 const KEY = "router:"
 /** Attempts already given to the scores; apart from the rest, because it is written while messages come in. */
 const LEARNED = "router-learned:"
+/** Until when a subscription that refused is left out, by provider. */
+const REFUSED = "router-refused:"
+/** What a provider answers when a subscription or its quota takes no more. */
+const REFUSALS = ["provider.rate-limit", "provider.quota"]
+/** How many of the models that were left out are named. */
+const NAMED = 5
 
 /** What the router remembers of a session, also after a restart. */
 interface Memory {
@@ -35,6 +42,8 @@ interface Memory {
   readonly set?: string
   /** The last model of the session that the router did not set. */
   readonly base?: string
+  /** Subscriptions that refused in this session without a time to try again. */
+  readonly refused?: readonly string[]
 }
 
 /** Why a message must not go on until the user has said so. */
@@ -58,6 +67,25 @@ interface Seen {
   /** Set while the strong model is known to cost more than the budget leaves. */
   tooDear?: Stop
 }
+
+/** The questions beside those about the models; a model name has a slash, so none of these is one. */
+const RISKY = "risk"
+const KIND = "kind:"
+const ABOUT_THE_TASK = [
+  {
+    value: RISKY,
+    text: "Does this task touch sign-in, access rights, encryption, payment, personal data, secrets or stored data?",
+  },
+  ...LeanLines.TaskKind.literals.map((kind) => ({ value: KIND + kind, text: `Is this a task of the kind "${kind}"?` })),
+]
+
+/** More likely yes than no; an even chance says nothing. */
+const likely = (weight: number | undefined) => weight !== undefined && weight > 0.5 && weight <= 1
+
+const kindOf = (weights: ReadonlyMap<string, number>) =>
+  LeanLines.TaskKind.literals
+    .filter((kind) => likely(weights.get(KIND + kind)))
+    .toSorted((a, b) => weights.get(KIND + b)! - weights.get(KIND + a)!)[0]
 
 /** Whether a turn runs now: the end of the last one is older than the start of the newest. */
 const isRunning = (time: Session.Info["time"]) =>
@@ -169,14 +197,69 @@ export function make(lean: Lean) {
     return { tokens: input + output + reasoning + cache.read + cache.write, model: LeanPick.name(last.model) }
   })
 
+  /** The windows of the host, and a full one for each subscription that refused and is not to be tried yet. */
+  const allowances = Effect.fnUntraced(function* (id: string) {
+    const windows = yield* lean.host.allowances()
+    const now = yield* Clock.currentTimeMillis
+    const here = (yield* read(id)).refused ?? []
+    const closed = yield* Effect.filter([...new Set(windows.map((window) => window.providerID))], (provider) =>
+      storage
+        .get(REFUSED + provider)
+        .pipe(Effect.map((until) => here.includes(provider) || (typeof until === "number" && until > now))),
+    )
+    return [
+      ...windows,
+      ...closed.flatMap((providerID) =>
+        windows
+          .filter((window) => window.providerID === providerID)
+          .slice(0, 1)
+          .map((window) => ({ ...window, used: 1 })),
+      ),
+    ]
+  })
+
+  /** Learns from a refusal: the subscription waits for the time given, or for the rest of this session. */
+  const refusal = Effect.fn("LeanRouter.refusal")(function* (
+    id: string,
+    error: { readonly type: string; readonly retryAfterMs?: number },
+  ) {
+    if (!REFUSALS.includes(error.type)) return
+    const sessionID = Session.ID.make(id)
+    const last = (yield* session.context({ sessionID }).pipe(Effect.orDie)).findLast(
+      (message) => message.type === "assistant",
+    )
+    const model = last?.type === "assistant" ? last.model : (yield* session.get({ sessionID }).pipe(Effect.orDie)).model
+    if (!model) return
+    const provider: string = model.providerID
+    if (!(yield* lean.host.allowances()).some((window) => window.providerID === provider)) return
+    if (error.retryAfterMs !== undefined)
+      return yield* storage.set(REFUSED + provider, (yield* Clock.currentTimeMillis) + error.retryAfterMs)
+    const memory = yield* read(id)
+    yield* write(id, { ...memory, refused: [...new Set([...(memory.refused ?? []), provider])] })
+  })
+
+  /** Set when the budget of the project is used up, so that the message needs the user's word. */
+  const overBudget = Effect.fnUntraced(function* (turn: Turn) {
+    const { router, budget, limits } = lean.settings()
+    // Watching alone stops nothing; the limits do, whatever the router's mode is.
+    if (!limits.enabled && (router.mode === "off" || router.mode === "log")) return undefined
+    if (budget.per_project - (yield* spent) > 0) return undefined
+    const standard = turn.model ? undefined : (yield* lean.ctx.model.default()).data
+    return {
+      why: `the project budget of $${budget.per_project} is used up`,
+      limit: "per_project",
+      current: turn.model ?? (standard ? `${standard.providerID}/${standard.id}` : "its own model"),
+    } satisfies Stop
+  })
+
   /** Why a model that was named for a call, not picked by the user, may not be used; nothing when it may. */
-  const refused = Effect.fnUntraced(function* (agent: string, name: string, context: number) {
+  const refused = Effect.fnUntraced(function* (id: string, agent: string, name: string, context: number) {
     const { router, budget } = lean.settings()
     if (LeanRouteModels.denied(router.deny, name)) return `${name} is in lean.router.deny`
     if (router.allowed && !LeanRouteModels.listed(router.allowed, name)) return `${name} is not in lean.router.allowed`
     if (!onList(agent, name)) return `${name} is not on the list of the agent ${agent}`
     const left = budget.per_project - (yield* spent)
-    const price = LeanRouteModels.candidate(yield* available(), name, context, yield* lean.host.allowances()).costUsd
+    const price = LeanRouteModels.candidate(yield* available(), name, context, yield* allowances(id)).costUsd
     if (left <= 0 || (price !== undefined && price >= left))
       return `one try of ${name} costs more than the project budget of $${budget.per_project} leaves`
     if (price === undefined && name !== router.strong)
@@ -194,7 +277,7 @@ export function make(lean: Lean) {
     const settings = lean.settings()
     const router = settings.router
     const file = lean.agentFile(turn.agent)
-    const task = LeanRouteTask.describe({
+    let task = LeanRouteTask.describe({
       text: event.prompt.text,
       agent: turn.agent,
       attached: event.prompt.files ?? [],
@@ -203,14 +286,11 @@ export function make(lean: Lean) {
     const standard = turn.model ? undefined : (yield* lean.ctx.model.default()).data
     const currentName = turn.model ?? (standard ? `${standard.providerID}/${standard.id}` : "its own model")
     const log = router.mode === "log"
-    const leftInProject = settings.budget.per_project - (yield* spent)
-    if (!log && leftInProject <= 0)
-      return {
-        why: `the project budget of $${settings.budget.per_project} is used up`,
-        limit: "per_project",
-        current: currentName,
-      } satisfies Stop
+    const stopped = yield* overBudget(turn)
+    if (stopped) return stopped
     if (keep) return undefined
+    const leftInProject = settings.budget.per_project - (yield* spent)
+    let leftOut: string | undefined
 
     const apply = Effect.fnUntraced(function* (
       name: string,
@@ -226,6 +306,7 @@ export function make(lean: Lean) {
         taskKind: task.kind,
         risk: task.risk,
         ...(decisionId ? { decisionId } : {}),
+        ...(leftOut ? { leftOut } : {}),
       })
     })
 
@@ -282,17 +363,28 @@ export function make(lean: Lean) {
     const models = yield* available()
     const talk = yield* conversation(turn.session)
     const context = talk.tokens + Math.ceil(event.prompt.text.length / 4)
-    const allowances = yield* lean.host.allowances()
+    const windows = yield* allowances(turn.session)
+    const running = talk.tokens ? (turn.model ?? talk.model) : undefined
     const allowed = file?.allowed_models ?? router.allowed
     const candidates = yield* Effect.forEach(
       [...new Set([...LeanRouteModels.names(models, allowed), strong])],
       Effect.fnUntraced(function* (name) {
         const score = yield* lean.services.scores.get(name, task.kind)
-        const candidate = LeanRouteModels.candidate(models, name, context, allowances)
-        return score ? { ...candidate, score: score.value } : candidate
+        const info = LeanRouteModels.find(models, name)
+        return {
+          ...LeanRouteModels.candidate(models, name, context, windows),
+          ...(score ? { score: score.value } : {}),
+          ...(running && info ? { switchUsd: LeanRouteModels.rewrite(info, talk.tokens) } : {}),
+        }
       }),
     )
-    const running = talk.tokens ? (turn.model ?? talk.model) : undefined
+    leftOut = yield* without(
+      // Never the strong model at any effort: it is what the others are left out for.
+      candidates.filter(
+        (item) => item.name.split("#")[0] !== strong.split("#")[0] && !LeanRouteModels.denied(router.deny, item.name),
+      ),
+      !allowed,
+    )
     const strongInfo = LeanRouteModels.find(models, strong)
     const input: ChoiceInput = {
       task: {
@@ -320,9 +412,12 @@ export function make(lean: Lean) {
     const price = strongCandidate?.costUsd === undefined ? undefined : strongCandidate.costUsd + (rewritten ?? 0)
     const overProject = price !== undefined && price >= leftInProject
     const tooDear = overProject || (price !== undefined && price > settings.budget.per_task)
-    if (tooDear)
+    const usedUp = (strongCandidate?.allowanceUsed ?? 0) >= 1
+    if (tooDear || usedUp)
       seen.tooDear = {
-        why: `one try of ${strong} costs more than the budget of the ${overProject ? "project" : "task"} leaves`,
+        why: tooDear
+          ? `one try of ${strong} costs more than the budget of the ${overProject ? "project" : "task"} leaves`
+          : `the subscription allowance of ${strong} is used up`,
         limit: overProject ? "per_project" : "per_task",
         current: currentName,
       }
@@ -341,6 +436,12 @@ export function make(lean: Lean) {
           .options.find((option) => onList(turn.agent, option.name))?.name,
     )
     const risky = (name: string) => (task.risk === "high" && name === strong ? "risk" : "router")
+    /** The answer about the risk can only raise it; the other answers are about the models. */
+    const decide = (weights: ReadonlyMap<string, number>) =>
+      lean.services.choice.pick(
+        likely(weights.get(RISKY)) ? { ...input, task: { ...input.task, risk: "high" } } : input,
+        new Map([...weights].filter(([value]) => value !== RISKY && !value.startsWith(KIND))),
+      )
     if (short.decided) {
       const { model, why } = short.decided
       yield* settle({ model, why, pickedBy: risky(model), rule: "choice", instead: firstOption })
@@ -352,42 +453,69 @@ export function make(lean: Lean) {
       agent: turn.agent,
       ...(turn.parentId ? { parentId: turn.parentId } : {}),
       question: "Which of these models will pass the checks of this task?",
-      questionSet: "route-1",
+      questionSet: "route-2",
       input: {
         task: LeanSecrets.redact(event.prompt.text),
         ...input.task,
         files: task.files.map((name) => LeanSecrets.redact(name)),
         candidates,
       },
-      questions: short.options.map((option) => ({
-        value: option.name,
-        text: `Will ${option.name} do this task so that it passes the checks?`,
-        ...(option.costUsd === undefined ? {} : { costUsd: option.costUsd }),
-      })),
+      questions: [
+        ...short.options.map((option) => ({
+          value: option.name,
+          text: `Will ${option.name} do this task so that it passes the checks?`,
+          ...(option.costUsd === undefined ? {} : { costUsd: option.costUsd }),
+        })),
+        ...ABOUT_THE_TASK,
+      ],
       excluded: short.excluded,
-      rule: { name: "expected-cost", choose: (weights) => lean.services.choice.pick(input, weights).model },
+      rule: { name: "expected-cost", choose: (weights) => decide(weights).model },
     })
     if (!decided) {
       // An unknown price counts as inside the budget only when the choice rule let the model through.
       const offered = short.options.some((option) => option.name === strong)
       const fits = price === undefined ? offered : !tooDear
       const mayUse = !allowed || LeanRouteModels.listed(allowed, strong)
-      const usable = fits && mayUse && !LeanRouteModels.denied(router.deny, strong)
+      const usable = fits && !usedUp && mayUse && !LeanRouteModels.denied(router.deny, strong)
       const next = usable ? strong : short.options.find((option) => option.name !== strong)?.name
       yield* note(turn, next ?? currentName, "no-answer", "no decision model answered", "failed")
       if (next) yield* apply(next, "no decision model answered", "router")
       return undefined
     }
-    const { why, stop } = lean.services.choice.pick(input, decided.weights)
-    if (stop) return yield* halt(stop)
+    const raised = likely(decided.weights.get(RISKY))
+    const picked = decide(decided.weights)
+    const model = raised ? picked.model : decided.chosen
+    task = { ...task, kind: kindOf(decided.weights) ?? task.kind, ...(raised ? { risk: "high" as const } : {}) }
+    if (picked.stop) return yield* halt(picked.stop)
     yield* settle({
-      model: decided.chosen,
-      why,
-      pickedBy: risky(decided.chosen),
+      model,
+      why: picked.why,
+      pickedBy: risky(model),
       decisionId: decided.id,
       instead: firstOption,
     })
     return undefined
+  })
+
+  /** Names the models that the choice cannot take for want of a price, or of a score where one is needed. */
+  const without = Effect.fnUntraced(function* (candidates: ChoiceInput["candidates"], scored: boolean) {
+    const connected = candidates.filter((item) => item.connected)
+    const unpriced = connected.filter(
+      (item) => (item.allowanceUsed === undefined ? item.costUsd : item.listUsd) === undefined,
+    )
+    const unscored = scored
+      ? yield* lean.services.scores.missing(
+          connected.filter((item) => item.score === undefined && !unpriced.includes(item)).map((item) => item.name),
+        )
+      : []
+    // The efforts of one model are one name.
+    const reasons = new Map<string, string>()
+    for (const name of unscored) reasons.set(name.split("#")[0]!, "no score")
+    for (const item of unpriced) reasons.set(item.name.split("#")[0]!, "no price")
+    const all = [...reasons].map(([name, reason]) => `${name} (${reason})`).toSorted()
+    if (!all.length) return undefined
+    const rest = all.length - NAMED
+    return [...all.slice(0, NAMED), ...(rest > 0 ? [`and ${rest} more`] : [])].join(", ")
   })
 
   /** The strong model, or the session's own if that one cannot be set; over the budget, the user is asked first. */
@@ -490,7 +618,7 @@ export function make(lean: Lean) {
     const name = LeanPick.name(event.model)
     const info = yield* session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
     if (info.model?.providerID !== event.model.providerID || info.model.id !== event.model.id) {
-      const why = yield* refused(event.agent, name, 0)
+      const why = yield* refused(event.sessionID, event.agent, name, 0)
       if (why) return yield* Effect.die(new Error(why))
       return
     }
@@ -537,7 +665,7 @@ export function make(lean: Lean) {
           taskKind: "feature",
           risk: "normal",
         })
-        return undefined
+        return yield* overBudget(asked)
       }
       const memory = yield* read(asked.session)
       const own = yield* agentModel(agent)
@@ -548,12 +676,12 @@ export function make(lean: Lean) {
       // From here on a failure must not leave the session on a model that was not looked at.
       if (named && mode !== "log") seen.entitled = !own
       const context = named ? (yield* conversation(asked.session)).tokens + Math.ceil(event.prompt.text.length / 4) : 0
-      const why = named && mode !== "log" ? yield* refused(agent, named.model, context) : undefined
+      const why = named && mode !== "log" ? yield* refused(asked.session, agent, named.model, context) : undefined
       if (named && !why && !own) {
         seen.entitled = false
         // The choice for the task before says nothing about this one.
         if (memory.route) yield* write(asked.session, { ...memory, route: undefined })
-        return undefined
+        return yield* overBudget(asked)
       }
       const turn = named && why ? yield* takeBack(asked, own ?? named.inherited, why) : asked
       seen.turn = turn
@@ -566,8 +694,9 @@ export function make(lean: Lean) {
           risk: "normal",
         })
         // Only what the router set itself is taken back.
-        if (memory.set && turn.model === memory.set && own !== memory.set && mode !== "log") yield* set(turn, own)
-        return undefined
+        const back = memory.set && turn.model === memory.set && own !== memory.set && mode !== "log"
+        if (back) yield* set(turn, own)
+        return yield* overBudget(back ? { ...turn, model: own } : turn)
       }
       // Every step of a running turn reads the model again, so an escalated task would lose the strong one midway.
       const keep = memory.route?.pickedBy === "escalation" && isRunning(info.time) && onList(agent, memory.route.model)
@@ -601,8 +730,26 @@ export function make(lean: Lean) {
           : Effect.logWarning("the router failed", { cause }).pipe(Effect.andThen(failed("the router failed"))),
       ),
     )
-    // A model picked by hand while the router was deciding is the user's word already.
-    if (stop && seen.turn && !(yield* lean.picked(seen.turn.session))) yield* ask(seen.turn, stop)
+    if (!stop || !seen.turn) return
+    // A model picked by hand is the user's word on the task, not on a used up project budget.
+    if (stop.limit === "per_project" || !(yield* lean.picked(seen.turn.session))) yield* ask(seen.turn, stop)
+  })
+
+  /** With the router switched off only the budget of the project is looked at, for the limits. */
+  const budgetOnly = Effect.fn("LeanRouter.budget")(function* (event: SessionPrompt) {
+    if (lean.settings().router.mode !== "off") return
+    const info = yield* session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
+    if (LeanOrigin.readBy(info) !== undefined) return
+    const origin = LeanOrigin.of({ type: "user", metadata: event.metadata, parentID: info.parentID })
+    if (origin === "checks" || origin === "goal" || origin === "background") return
+    const turn: Turn = {
+      session: event.sessionID,
+      agent: info.agent ?? Agent.ID.make("build"),
+      ...(info.parentID ? { parentId: info.parentID } : {}),
+      ...(info.model ? { model: LeanPick.name(info.model) } : {}),
+    }
+    const stop = yield* overBudget(turn)
+    if (stop) yield* ask(turn, stop)
   })
 
   const current: Router["current"] = (id) => read(id).pipe(Effect.map((memory) => memory.route))
@@ -638,8 +785,12 @@ export function make(lean: Lean) {
       .reduce((sum, attempt) => sum + (attempt.costUsd ?? 0), 0)
     const found = LeanRouteModels.find(yield* available(), strong)
     const talk = yield* conversation(info.id)
-    const paid = !(yield* lean.host.allowances()).some((window) => window.providerID === found?.providerID)
-    const expected = found && paid ? (LeanRouteModels.cost(found, talk.tokens) ?? 0) : 0
+    const taken = LeanRouteModels.candidate(yield* available(), strong, talk.tokens, yield* allowances(id))
+    if ((taken.allowanceUsed ?? 0) >= 1) {
+      yield* note(turn, own, "budget", "no escalation: the subscription allowance is used up", "failed")
+      return false
+    }
+    const expected = found && taken.allowanceUsed === undefined ? (LeanRouteModels.cost(found, talk.tokens) ?? 0) : 0
     const overProject = (yield* spent) + expected >= settings.budget.per_project
     if (overProject || used + expected > settings.budget.per_task) {
       yield* note(turn, own, "budget", "no escalation: the budget is reached", "failed")
@@ -694,5 +845,5 @@ export function make(lean: Lean) {
 
   const forget = (id: string) => storage.remove(KEY + id).pipe(Effect.andThen(storage.remove(LEARNED + id)))
 
-  return { prompt, resolve, fork, current, escalate, finished, forget, report }
+  return { prompt, budgetOnly, resolve, fork, current, escalate, refusal, finished, forget, report }
 }

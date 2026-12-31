@@ -24,10 +24,10 @@ describe.concurrent("acp model pick subprocess", () => {
 
   test("a model chosen in the editor stays with the router on", async () => {
     expect(await send({ configId: "model", value: "test/second-model" })).toEqual(["second-model"])
-  }, 60_000)
+  })
 
   test("a default is no pick, and neither is a mode chosen in the editor", async () => {
     expect(await send()).toEqual(["test-model"])
     expect(await send({ configId: "mode", value: "plan" })).toEqual(["test-model"])
-  }, 60_000)
+  })
 })

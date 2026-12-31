@@ -15,6 +15,7 @@ const Route = Schema.Struct({
   risk: Schema.Literals(["normal", "high"]),
   at: Schema.Finite,
   decisionId: Schema.optionalKey(Schema.String),
+  leftOut: Schema.optionalKey(Schema.String),
 })
 
 const Current = Schema.Struct({

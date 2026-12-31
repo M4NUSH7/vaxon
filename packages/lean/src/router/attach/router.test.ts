@@ -2,22 +2,30 @@ import { expect, test } from "bun:test"
 import { Model } from "@vaxon/schema/model"
 import { DateTime, Effect, Fiber, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import type { Lean } from "../../lean.js"
+import type { Allowance, Lean, Register } from "../../lean.js"
 import { type Ask, type Attempt, type ChoiceInput, LeanServices, type Services } from "../../services.js"
 import { LeanSettings, type Settings } from "../../settings.js"
 import { LeanChoice } from "../choice/index.js"
-import { register } from "./index.js"
+import { budgeted, register } from "./index.js"
 import { LeanRouteTask } from "./task.js"
 
-const info = (id: string, variants: string[] = [], price = 1) => ({
+interface Price {
+  readonly unpriced?: boolean
+  /** Dollars for a million tokens written into the cache. */
+  readonly write?: number
+}
+
+const info = (id: string, variants: string[] = [], price = 1, more: Price = {}) => ({
   id,
   providerID: "test",
   type: "chat",
   variants: variants.map((variant) => ({ id: variant })),
-  cost: [{ input: price, output: 2 * price, cache: { read: 0.1, write: 1 } }],
+  cost: more.unpriced ? [] : [{ input: price, output: 2 * price, cache: { read: 0.1, write: more.write ?? 1 } }],
   capabilities: { tools: true, input: ["text"], output: ["text"] },
   limit: { context: 100_000, output: 10_000 },
 })
+
+type LeanAllowance = Allowance & { readonly signIn?: true }
 
 interface World {
   readonly mode?: Settings["router"]["mode"]
@@ -48,6 +56,14 @@ interface World {
   readonly lists?: Record<string, readonly string[]>
   /** What the user answers to a question. */
   readonly answer?: "continue" | "stop"
+  /** Models without any price, and the price of writing the cache. */
+  readonly unpriced?: readonly string[]
+  readonly writes?: Record<string, number>
+  /** What the engine tells of subscriptions and sign-ins. */
+  readonly windows?: readonly LeanAllowance[]
+  /** Tokens the conversation holds, on the model of the session. */
+  readonly talk?: number
+  readonly limits?: boolean
 }
 
 /** The parts of the tool the router touches, kept in memory. */
@@ -65,11 +81,12 @@ function world(options: World = {}) {
   const asks: Ask[] = []
   const stored = new Map<string, unknown>()
   const hooks: Record<string, (event: any) => Effect.Effect<void>> = {}
-  const events = Effect.runSync(Queue.unbounded<{ type: string; data: { sessionID: string } }>())
+  const events = Effect.runSync(Queue.unbounded<{ type: string; data: { sessionID: string; error?: unknown } }>())
   const settings: Settings = {
     ...LeanSettings.DEFAULTS,
     router: { ...LeanSettings.DEFAULTS.router, mode: options.mode ?? "auto", strong: "test/strong", ...options.router },
     budget: { ...LeanSettings.DEFAULTS.budget, ...options.budget },
+    limits: { ...LeanSettings.DEFAULTS.limits, enabled: options.limits ?? false },
   }
   const services: Record<string, any> = {
     ...LeanServices.INERT,
@@ -111,7 +128,7 @@ function world(options: World = {}) {
       options.files?.[agent] || options.lists?.[agent]
         ? { model: options.files?.[agent], allowed_models: options.lists?.[agent] }
         : undefined,
-    host: { allowances: () => Effect.succeed([]) },
+    host: { allowances: () => Effect.succeed(options.windows ?? []) },
     ctx: {
       storage: {
         get: (key: string) => Effect.succeed(stored.get(key)),
@@ -122,7 +139,12 @@ function world(options: World = {}) {
       model: {
         list: () =>
           Effect.succeed({
-            data: (options.models ?? ["strong", "cheap"]).map((id) => info(id, [], options.prices?.[id])),
+            data: (options.models ?? ["strong", "cheap"]).map((id) =>
+              info(id, [], options.prices?.[id], {
+                unpriced: options.unpriced?.includes(id),
+                write: options.writes?.[id],
+              }),
+            ),
           }),
         default: () => Effect.succeed({ data: info("strong") }),
       },
@@ -144,7 +166,18 @@ function world(options: World = {}) {
                 session.model = input.model
                 switched.push(`${input.model.providerID}/${input.model.id}`)
               }),
-        context: () => Effect.succeed([]),
+        context: (input: { sessionID: string }) =>
+          Effect.succeed(
+            options.talk
+              ? [
+                  {
+                    type: "assistant",
+                    model: sessions[input.sessionID].model,
+                    tokens: { input: options.talk, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                  },
+                ]
+              : [],
+          ),
         synthetic: (input: unknown) => Effect.sync(() => void synthetic.push(input)),
         form: {
           create: (input: any) => Effect.sync(() => (forms.push(input), { id: "frm_1" })),
@@ -1016,4 +1049,213 @@ test("the result of a turn is learned although the log completes it a moment lat
     }),
   )
   expect(learned).toHaveLength(1)
+})
+
+/** A decision model that gives these weights; every other question gets 0. It keeps what was asked. */
+const weighing = (given: Record<string, number>, asks: Ask[] = []) => ({
+  decisions: {
+    ask: (ask: Ask) =>
+      Effect.sync(() => {
+        asks.push(ask)
+        const weights = new Map(ask.questions.map((item) => [item.value, given[item.value] ?? 0]))
+        return {
+          id: "dec_w",
+          chosen: ask.rule.choose(weights),
+          weights,
+          inputHash: "hash",
+          attempts: [],
+          answeredBy: "test/decision",
+          source: "decision" as const,
+        }
+      }),
+    outcome: () => Effect.void,
+  },
+})
+
+const routeOf = (it: ReturnType<typeof start>, id = "ses_1") => Effect.runPromise(it.services.router.current(id))
+
+test("the risk and the kind are asked in the same request as the candidates", async () => {
+  const asks: Ask[] = []
+  const it = start({ services: weighing({ "test/cheap": 1 }, asks) })
+  await it.run(it.send("ses_1", "add 2FA with TOTP codes"))
+  expect(asks).toHaveLength(1)
+  const values = asks[0]!.questions.map((item) => item.value)
+  expect(values).toEqual(expect.arrayContaining(["test/cheap", "test/strong", "risk", "kind:fix", "kind:feature"]))
+})
+
+test("a risk the decision model sees sends the task to the strong model", async () => {
+  const it = start({
+    router: { allowed: ["test/cheap", "test/strong"] },
+    services: { ...real, ...weighing({ "test/cheap": 1, risk: 0.9 }) },
+  })
+  await it.run(it.send("ses_1", "add 2FA with TOTP codes"))
+  expect(it.switched).toEqual(["test/strong"])
+  expect(await routeOf(it)).toMatchObject({ model: "test/strong", risk: "high", pickedBy: "risk" })
+})
+
+test("no or an unsure answer to the risk never lowers or raises what the patterns say", async () => {
+  const unsure = start({ services: weighing({ "test/cheap": 1, risk: 0.5 }) })
+  await unsure.run(unsure.send("ses_1", "add 2FA with TOTP codes"))
+  expect(unsure.switched).toEqual(["test/cheap"])
+  expect(await routeOf(unsure)).toMatchObject({ risk: "normal", taskKind: "feature" })
+  const known = start({ mode: "fixed", services: weighing({ risk: 0 }) })
+  await known.run(known.send("ses_1", "fix the login"))
+  expect(await routeOf(known)).toMatchObject({ model: "test/strong", risk: "high" })
+})
+
+test("the kind the decision model sees is the kind of the task", async () => {
+  const it = start({ services: weighing({ "test/cheap": 1, "kind:fix": 0.9, "kind:docs": 0.6 }) })
+  await it.run(it.send("ses_1", "der Knopf tut nichts"))
+  expect(await routeOf(it)).toMatchObject({ taskKind: "fix" })
+})
+
+const signIn = { providerID: "test", window: "rolling", used: 0, signIn: true } as const
+const real = { choice: { shortlist: LeanChoice.shortlist, pick: LeanChoice.pick } }
+
+/** "cheap" is the model of a subscription without a price; the strong one costs money. */
+const subscribed = (options: World = {}, given: Record<string, number> = { "test/cheap": 1 }) =>
+  start({
+    unpriced: ["cheap"],
+    router: { allowed: ["test/cheap", "test/strong"] },
+    ...options,
+    services: { ...real, ...weighing(given), ...options.services },
+  })
+
+test("a model of a sign-in without a price is used, at no real money", async () => {
+  const it = subscribed({ windows: [signIn] })
+  await it.run(it.send())
+  expect(it.switched).toEqual(["test/cheap"])
+})
+
+test("a model without a price that comes with a key stays left out", async () => {
+  const it = subscribed()
+  await it.run(it.send())
+  expect(it.switched).toEqual(["test/strong"])
+})
+
+const refusal = (retryAfterMs?: number) => ({
+  type: "session.execution.failed",
+  data: {
+    sessionID: "ses_1",
+    error: { type: "provider.rate-limit", message: "limit", ...(retryAfterMs === undefined ? {} : { retryAfterMs }) },
+  },
+})
+
+/** Two providers, so that a refusal of the subscription leaves the other one. */
+const refuse = (it: ReturnType<typeof start>, event: ReturnType<typeof refusal>) =>
+  Effect.gen(function* () {
+    yield* Queue.offer(it.events, event)
+    for (let step = 0; step < 100; step++) yield* Effect.yieldNow
+  })
+
+test("a subscription that refused is left out until the time it gave", async () => {
+  const it = subscribed({ windows: [signIn], sessions: { ses_1: { model: "test/cheap" }, ses_2: {} } })
+  await it.run(
+    Effect.gen(function* () {
+      yield* refuse(it, refusal(60_000))
+      it.sessions.ses_2.model = undefined
+      yield* it.send("ses_2")
+      yield* TestClock.adjust("61 seconds")
+      it.sessions.ses_2.model = undefined
+      yield* it.send("ses_2")
+    }),
+  )
+  expect(it.switched).toEqual(["test/strong", "test/cheap"])
+})
+
+test("a refusal without a time leaves the subscription out in its session only", async () => {
+  const it = subscribed({ windows: [signIn], sessions: { ses_1: { model: "test/cheap" }, ses_2: {} } })
+  await it.run(
+    Effect.gen(function* () {
+      yield* refuse(it, refusal())
+      yield* TestClock.adjust("24 hours")
+      yield* it.send("ses_1")
+      yield* it.send("ses_2")
+    }),
+  )
+  expect(it.switched).toEqual(["test/strong", "test/cheap"])
+})
+
+test("a strong subscription model that refused is not set again when no decision model answers", async () => {
+  const it = subscribed({
+    windows: [signIn],
+    unpriced: ["strong"],
+    sessions: { ses_1: { model: "test/strong" } },
+    services: { decisions: silent },
+  })
+  await it.run(
+    Effect.gen(function* () {
+      yield* refuse(it, refusal(60_000))
+      yield* it.send()
+    }),
+  )
+  expect(it.switched).toEqual(["test/cheap"])
+})
+
+test("a used up project budget also stops a message with a model picked by hand or fixed by its agent", async () => {
+  for (const options of [
+    { picked: { ses_1: "test/strong" }, sessions: { ses_1: { model: "test/strong" } } },
+    { files: { build: "test/strong" } },
+    { agents: { build: "test/strong" } },
+  ]) {
+    const it = start({ ...options, services: { limits: spentAll } })
+    await expect(it.run(it.send())).rejects.toThrow("The router stopped this message")
+    expect(it.forms).toHaveLength(1)
+  }
+})
+
+test("in log mode without the limits a used up budget stops nothing", async () => {
+  const it = start({ mode: "log", picked: { ses_1: "test/strong" }, services: { limits: spentAll } })
+  await it.run(it.send())
+  expect(it.forms).toEqual([])
+})
+
+/** The limits with the router switched off. */
+const off = (spent: number, options: World = {}) => {
+  const it = world({ mode: "off", limits: true, ...options })
+  const limits: Register = (lean) =>
+    lean.provide("limits", { ...LeanServices.INERT.limits, project: () => Effect.succeed(spent) })
+  return { ...it, run: <A>(body: Effect.Effect<A>) => run(budgeted(limits)(it.lean).pipe(Effect.andThen(body))) }
+}
+
+test("with the router off and the limits on a used up project budget stops the message", async () => {
+  const stopped = off(50)
+  await expect(stopped.run(stopped.send())).rejects.toThrow("stopped this message")
+  expect(stopped.forms).toHaveLength(1)
+  const left = off(1)
+  await left.run(left.send())
+  expect(left.forms).toEqual([])
+  expect(left.switched).toEqual([])
+})
+
+test("moving to a cheap model is charged its own price of the cache, not the strong one's", async () => {
+  const asks: Ask[] = []
+  const it = start({
+    models: ["strong", "cheap", "own"],
+    writes: { strong: 6.25, cheap: 0.3 },
+    talk: 90_000,
+    budget: { per_task: 0.5 },
+    sessions: { ses_1: { model: "test/own" } },
+    router: { allowed: ["test/cheap", "test/strong"] },
+    prices: { cheap: 0.01, strong: 5 },
+    services: { ...real, ...weighing({ "test/cheap": 1 }, asks) },
+  })
+  await it.run(it.send())
+  expect(it.switched).toEqual(["test/cheap"])
+})
+
+test("the route names the models left out for want of a price or a score, five at most", async () => {
+  const names = ["strong", "a", "b", "c", "d", "e", "f", "g"]
+  const it = start({
+    models: names,
+    unpriced: ["a"],
+    services: {
+      ...weighing({}),
+      scores: { ...LeanServices.INERT.scores, missing: (models) => Effect.succeed(models) },
+    },
+  })
+  await it.run(it.send())
+  expect((await routeOf(it))?.leftOut).toBe(
+    "test/a (no price), test/b (no score), test/c (no score), test/d (no score), test/e (no score), and 2 more",
+  )
 })

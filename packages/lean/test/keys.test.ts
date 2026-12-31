@@ -277,7 +277,13 @@ test("a key that stands in the settings reaches neither the log nor the memory m
         test: provider.settings(["test-model", "memory-model"], ["test-decision"]),
         house: { ...house, settings: { ...(house.settings as object), apiKey: key } },
       },
-      lean: { ...ON, log: { enabled: true }, memory: { enabled: true }, agents: { enabled: true } },
+      lean: {
+        ...ON,
+        decision: { chain: ["test/test-decision"] },
+        log: { enabled: true },
+        memory: { enabled: true },
+        agents: { enabled: true },
+      },
     },
   })
   open.push(tool.stop)

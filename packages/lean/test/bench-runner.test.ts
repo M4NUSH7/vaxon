@@ -40,7 +40,7 @@ async function start(answers: FakeProvider.Script, decisionCost = { input: 10, o
   const setup: LeanBenchArms.Setup = {
     strong: "test/strong",
     cheap: "test/cheap",
-    decisions: [],
+    decisions: ["test/judge"],
     providers: { test: { ...settings, models } },
   }
   const folder = await LeanBenchTool.folder()
@@ -419,6 +419,27 @@ test("the router settings of the setup reach D and E, under what makes the arm, 
   expect(router("C", setup)).toBeUndefined()
   expect(router("D", setup)).toMatchObject({ min_chance: 0.9, mode: "fixed", strong: "test/strong" })
   expect(router("E", setup)).toMatchObject({ min_chance: 0.9, mode: "auto", strong: "test/strong" })
+})
+
+test.each([[[]], [["", "  "]]])(
+  "a setup whose decisions are %p is refused before a call or a folder",
+  async (decisions) => {
+    const { provider, input } = await start(script)
+    const setup = { ...input.setup, decisions }
+    const started = LeanBenchRun.bench({ ...input, setup, arms: ["C"], tasks: [task("one", "Write the answer")] })
+    await expect(started).rejects.toThrow("Not started: setup.decisions names no model")
+    expect(provider.requests).toHaveLength(0)
+    expect(await files.exists(input.out)).toBe(false)
+  },
+)
+
+test("a problem that switches a feature of an arm off ends the benchmark before the first run", async () => {
+  const { provider, input } = await start(script)
+  const setup = { ...input.setup, features: { log: { enabled: false } } }
+  const started = LeanBenchRun.bench({ ...input, setup, arms: ["A", "C"], tasks: [task("one", "Write the answer")] })
+  await expect(started).rejects.toThrow("Not started: arm C: lean.memory.enabled: the memory reads the log")
+  expect(provider.requests).toHaveLength(0)
+  expect(await files.exists(input.out)).toBe(false)
 })
 
 /** The command line of the benchmark, stopped after its first run. */

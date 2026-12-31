@@ -47,7 +47,7 @@ export const ALL: readonly Entry[] = [
   { folder: "agents/log", switch: "log", stage: "last", register: LeanAgentsLog.register },
   { folder: "edits", switch: "edits", stage: "last", register: LeanEdits.register },
   { folder: "output", switch: "output", stage: "last", register: LeanOutput.register },
-  { folder: "limits", switch: "limits", stage: "last", register: LeanLimits.register },
+  { folder: "limits", switch: "limits", stage: "last", register: LeanRouter.budgeted(LeanLimits.register) },
   { folder: "memory/store", switch: "memory", stage: "last", register: LeanMemoryStore.register },
   { folder: "memory/agent", switch: "memory", stage: "last", register: LeanMemoryAgent.register },
   { folder: "compaction", switch: "compaction_facts", stage: "last", register: LeanCompaction.register },

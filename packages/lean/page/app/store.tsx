@@ -4,7 +4,7 @@ import type { Line } from "../../src/lines"
 import type { SessionSummary } from "../../src/services"
 import type { Settings } from "../../src/settings"
 import * as client from "./client"
-import { events, merge, type Event, type History } from "./data"
+import { events, family, merge, type Event, type History } from "./data"
 
 export const TABS = ["live", "sessions", "session", "decisions", "cost", "problems", "memory", "config"] as const
 export type Tab = (typeof TABS)[number]
@@ -300,15 +300,27 @@ function useNow(running: boolean) {
   return now
 }
 
-/** The steps of one session; undefined until they are read. */
+/** The steps of one session and of its subagents; undefined until its own are read. */
 export function useEvents(session: string | undefined): readonly Event[] | undefined {
-  const { lines, want } = useStore()
-  const own = session === undefined ? undefined : lines[session]
-  const now = useNow(own?.some((line) => line.status === "running") ?? false)
+  const { sessions, lines, want } = useStore()
+  const ids =
+    session === undefined
+      ? ""
+      : [
+          session,
+          ...family(sessions, session)
+            .slice(1)
+            .map((item) => item.id),
+        ].join("\n")
+  const all = useMemo(
+    () => (session === undefined || !lines[session] ? undefined : ids.split("\n").flatMap((id) => lines[id] ?? [])),
+    [session, ids, lines],
+  )
+  const now = useNow(all?.some((line) => line.status === "running") ?? false)
   useEffect(() => {
-    if (session !== undefined) want([session])
-  }, [session, want])
-  return useMemo(() => own && events(own, now), [own, now])
+    if (ids) want(ids.split("\n"))
+  }, [ids, want])
+  return useMemo(() => all && events(all, now), [all, now])
 }
 
 /** The newest sessions with their steps, as far as they are read. */

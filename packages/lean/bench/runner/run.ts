@@ -5,6 +5,7 @@ import { appendFile, cp, mkdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { existsSync } from "node:fs"
 import { decode, type Line, type Of } from "../../src/lines.js"
+import { LeanSettings } from "../../src/settings.js"
 import { LeanBenchArms } from "./arms.js"
 import type { Result, Task } from "./index.js"
 import { LeanBenchOrder } from "./order.js"
@@ -50,6 +51,9 @@ export interface Done {
 /** Runs the benchmark, one run at a time, and reports each arm. */
 export async function bench(input: Input, execute: (request: Request) => Promise<Done> = one) {
   const arms = input.arms ?? LeanBenchArms.ARMS
+  // Without one the memory is refused, and an arm would be compared without it.
+  if (!input.setup.decisions.some((name) => name.trim()))
+    throw new Error("Not started: setup.decisions names no model, so the arms with our memory would run without it.")
   const paid = LeanBenchArms.paid(input.setup)
   const limit = input.limitUsd
   if (limit !== undefined && !(Number.isFinite(limit) && limit > 0))
@@ -58,9 +62,14 @@ export async function bench(input: Input, execute: (request: Request) => Promise
     throw new Error(`Not started: ${paid.join(", ")} is not on this PC, so a spending limit is needed.`)
   const unpriced = LeanBenchArms.unpriced(input.setup)
   if (unpriced.length) throw new Error(`Not started: ${unknown(unpriced)}`)
-  if (arms.includes("E") && !input.setup.decisions.length) throw new Error("Arm E needs a decision model.")
   const problems = input.tasks.flatMap(LeanBenchArms.refused)
   if (problems.length) throw new Error(problems.join("\n"))
+  // The tool only warns about a refused setting and goes on without the feature.
+  for (const arm of arms) {
+    const value = LeanBenchArms.settings(arm, input.setup).lean
+    const [problem] = LeanSettings.resolve([{ scope: "user", value }]).problems
+    if (problem) throw new Error(`Not started: arm ${arm}: ${problem}`)
+  }
   const results = path.join(input.out, "results.jsonl")
   const answers = path.join(input.out, "decisions.jsonl")
   const same = path.join(input.out, "bench.json")

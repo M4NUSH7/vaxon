@@ -56,6 +56,7 @@ const ROUTE: Panel = {
           { title: "Task", text: `${route.taskKind}, ${route.risk} risk` },
         ]
       : [{ title: "Model", text: "Nothing was chosen yet in this session" }]),
+    ...(route?.leftOut ? [{ title: "Left out", text: route.leftOut }] : []),
     { title: "Spent in this project", text: LeanRows.money(spentUsd) },
   ],
   actions: ({ picked }) =>
@@ -96,6 +97,14 @@ function state(check: Receipt["checks"][number]) {
   return `${check.level} check ${check.state === "not_run" ? "not run" : check.state}${exit}${check.why ? `: ${check.why}` : ""}`
 }
 
+/** A project budget that stops nothing, because neither the log nor the limits count what is spent. */
+const uncounted = ({ router, log, limits }: NonNullable<ReturnType<Tui["settings"]>>) =>
+  (router.mode === "auto" || router.mode === "fixed") && !log.enabled && !limits.enabled
+    ? [
+        "lean.budget.per_project: nothing counts what is spent while lean.log.enabled and lean.limits.enabled are off, so this budget stops nothing",
+      ]
+    : []
+
 /** Shows what is known and the settings below it, and comes back after each change. */
 async function show(tui: Tui, panel: Panel) {
   const { dialog, router } = tui.context.ui
@@ -108,10 +117,12 @@ async function show(tui: Tui, panel: Panel) {
     const status = await tui.status(sessionID).catch(() => undefined)
     const facts = status ? panel.facts(status) : [{ title: "Now", text: "The engine did not answer" }]
     const actions = (status && sessionID !== undefined && panel.actions?.(status)) || []
-    const notes = [...tui.problems(), ...gaps(settings)]
-      .filter((line) => panel.parts.some((part) => line.includes(`lean.${part}`)))
-      .map((text) => ({ title: "Attention", text }))
-    const known = [...notes, ...facts]
+    const mine = (line: string) => panel.parts.some((part) => line.includes(`lean.${part}`))
+    const notes = [...tui.problems(), ...gaps(settings)].filter(mine).map((text) => ({ title: "Attention", text }))
+    const budget = uncounted(settings)
+      .filter(mine)
+      .map((text) => ({ title: "Budget not counted", text }))
+    const known = [...notes, ...budget, ...facts]
     const rows = LeanRows.ROWS.filter(
       (row) => panel.parts.includes(row.path[0]!) || panel.also?.includes(row.path.join(".")),
     )

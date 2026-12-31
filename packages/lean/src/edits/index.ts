@@ -114,7 +114,7 @@ const explain = Effect.fnUntraced(function* (refused: Refused, context: Tool.Con
   const nothing = total > 1 ? " No file was changed." : ""
   const readable = yield* context.tool.call("read", { path: refused.path, limit: 1 }).pipe(
     Effect.as(true),
-    Effect.catch(() => Effect.succeed(false)),
+    Effect.orElseSucceed(() => false),
   )
   // The number tells which of the edits before it fitted, and so what the file holds.
   if (!readable) return fail(`Unable to edit ${refused.path}.${nothing}`)

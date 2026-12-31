@@ -24,7 +24,8 @@ import type {
 } from "@vaxon/schema/generate"
 import { Global } from "@vaxon/util/global"
 import { Model } from "@vaxon/schema/model"
-import { Session as SessionSchema } from "@vaxon/schema/session"
+// [lean] the core's own name for the session schema, without an import alias
+import { SessionSchema } from "@vaxon/core/session/schema"
 import { Effect } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"

@@ -18,6 +18,7 @@ import type { CheckResult, CheckRun } from "../services.js"
 import { at, type Settings } from "../settings.js"
 import { ChecksFiles } from "./files.js"
 import { ChecksReceipt } from "./receipt.js"
+import { LeanChecksRpc } from "./rpc.js"
 import { ChecksRun } from "./run.js"
 import { ChecksTests } from "./tests.js"
 
@@ -82,6 +83,8 @@ export const register: Register = Effect.fnUntraced(function* (lean) {
   const allowed = new Set<string>()
   const spawner = Context.get(yield* Layer.build(LayerNode.compile(CrossSpawnSpawner.node)), ChildProcessSpawner)
 
+  const rpc = yield* lean.ctx.rpc.register(LeanChecksRpc.Definition, {}).pipe(Effect.orDie)
+
   const environment = Effect.suspend(() => lean.environment("check", { ...process.env }))
   const scan = Effect.fnUntraced(function* (earlier?: ChecksFiles.Snapshot) {
     // Without a clean environment git does not start either, and the folder is read directly.
@@ -119,6 +122,9 @@ export const register: Register = Effect.fnUntraced(function* (lean) {
       status: "ok",
       receipt: result.receipt,
     })
+    yield* rpc.events
+      .emit("receipt", { sessionID: result.session, line: ChecksReceipt.line(result.receipt) })
+      .pipe(Effect.catchCause((cause) => Effect.logWarning("the receipt was not shown", { cause })))
   })
 
   /** Notes that a session, or a subagent of it, does more than read in the turn that is open. */

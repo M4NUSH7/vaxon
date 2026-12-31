@@ -887,3 +887,75 @@ test("with the switch off nothing is registered: both addresses answer as withou
   expect([await run(true), seen]).toEqual([1, ["on"]])
   expect(LeanPages.projects().size).toBe(0)
 })
+
+/** A session of 33 tokens, its subagent of 5,021 with a failed call, a subagent of that one, and a later memory run. */
+function family(): Seed {
+  const began = 1_700_000_000_000
+  const of = (id: string, agent: string, after: number, tokens: number, parent?: string, more: object = {}) => [
+    line(`start:${id}`, id, {
+      kind: "system",
+      event: "start",
+      name: `Title of ${id}`,
+      agent,
+      at: began + after,
+      ...(parent ? { detail: parent } : {}),
+    }),
+    line(`model:${id}`, id, {
+      kind: "model",
+      name: `call of ${id}`,
+      agent,
+      at: began + after + 1,
+      purpose: "work",
+      model: "test/test-model",
+      tokens: { input: tokens, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      costUsd: tokens / 1000,
+      ...more,
+    }),
+  ]
+  return {
+    lines: [
+      ...of("ses_main", "build", 0, 33),
+      ...of("ses_child", "explore", 100, 5021, "ses_main", { status: "failed" }),
+      ...of("ses_deep", "general", 200, 100, "ses_child"),
+      ...of("ses_memory", "memory", 300, 999),
+    ],
+  }
+}
+
+/** The words of one tab drawn from what the server says, with the lines of every session read. */
+async function familyPage(tab: "live" | "session", selected?: string) {
+  const { data } = await start({ log: { enabled: true }, observability: { enabled: true } }, family())
+  const overview = await data("overview")
+  const ids: string[] = overview.sessions.map((item: any) => item.id)
+  const lines = Object.fromEntries(
+    await Promise.all(ids.map(async (id) => [id, (await data(`lines?session=${id}`)).lines])),
+  )
+  return words(await draw({ tab, overview, lines, selected }))
+}
+
+test("the live page stays with the session that started subagents and the memory agent, and shows their work", async () => {
+  const text = await familyPage("live")
+  expect(text).toContain("Title of ses_main")
+  for (const id of ["ses_main", "ses_child", "ses_deep"]) expect(text).toContain(`call of ${id}`)
+  expect(text).not.toContain("call of ses_memory")
+  for (const agent of ["build", "explore", "general"]) expect(text).toContain(agent)
+  // 33 + 5,021 + 100 tokens and their money, and the failed call of the subagent.
+  expect(text).toContain("5,154")
+  expect(text).toContain("$5.15")
+  expect(text).toContain("1 failed, 0 timed out, 0 refused")
+  // The memory run is not offered to be followed, the subagent is.
+  expect(text).not.toContain("Title of ses_memory")
+})
+
+test("the view of a session counts its subagents, and that of a subagent only itself", async () => {
+  const main = await familyPage("session", "ses_main")
+  expect(main).toContain("call of ses_deep")
+  expect(main).toContain("5,154")
+  expect(main).toContain("$5.15")
+
+  const child = await familyPage("session", "ses_child")
+  expect(child).toContain("call of ses_child")
+  expect(child).not.toContain("call of ses_deep")
+  expect(child).not.toContain("call of ses_main")
+  expect(child).toContain("5,021")
+}, 60_000)

@@ -8,10 +8,14 @@ export interface Server {
   readonly headers?: Readonly<Record<string, string>>
 }
 
-const known: { directory?: string; loads?: "stock" | "yes" } = {}
+const known: { directory?: string; loads?: "stock" | "yes"; checks?: boolean } = {}
 
 // [SOT:seam:trust-mini] for the small interface, whose themes load in the process that asked for the line
 export const loads = (directory: string) => (known.directory === directory ? known.loads : undefined)
+
+/** Whether the checks are on there, by the last answer; not known counts as off. */
+export const checks = (directory: string) =>
+  known.directory !== undefined && path.resolve(known.directory) === path.resolve(directory) && known.checks === true
 
 /** The folder of the last answer about its settings. */
 export const asked = () => known.directory
@@ -45,6 +49,8 @@ export async function read(server: Server, directory: string, signal: AbortSigna
   const output = answer.output
   known.directory = directory
   known.loads = undefined
+  const mode = output?.settings?.checks?.mode
+  known.checks = mode !== undefined && mode !== "off"
   if (output?.question) return LeanTrust.notice(output.question)
   if (output?.settings?.trust && LeanTrust.opens(output, LeanTrust.sameMachine(server.url)))
     known.loads = output.settings.trust.enabled ? "yes" : "stock"

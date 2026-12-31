@@ -24,7 +24,9 @@ const allowed = (input: ChoiceInput, name: string) =>
 
 // What another model than the running one costs on top: the conversation is written into its cache again.
 const rewrite = (input: ChoiceInput, name: string) =>
-  input.running && input.running.model !== name ? input.running.switchUsd : 0
+  input.running && input.running.model !== name
+    ? (input.candidates.find((model) => model.name === name)?.switchUsd ?? input.running.switchUsd)
+    : 0
 
 /** Price of one try for the ranking; a subscription costs more the fuller its allowance is. */
 const price = (input: ChoiceInput, model: Candidate) => {

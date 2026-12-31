@@ -54,6 +54,8 @@ export function rewrite(info: Model.Info, context: number) {
   return rate ? (context * (rate.cache.write || rate.input)) / 1_000_000 : 0
 }
 
+const isSignIn = (window: Allowance) => "signIn" in window
+
 export function candidate(
   models: readonly Model.Info[],
   name: string,
@@ -62,8 +64,11 @@ export function candidate(
 ): Candidate {
   const info = find(models, name)
   if (!info) return { name, connected: false }
-  const used = allowances.filter((window) => window.providerID === info.providerID).map((window) => window.used)
   const list = cost(info, context)
+  const windows = allowances.filter((window) => window.providerID === info.providerID)
+  // A sign-in makes a subscription only of a model without a price; its normal price counts as nothing.
+  const signIn = list === undefined && windows.some(isSignIn)
+  const used = windows.filter((window) => list === undefined || !isSignIn(window)).map((window) => window.used)
   return {
     name,
     connected: true,
@@ -71,6 +76,6 @@ export function candidate(
     readsImages: info.capabilities.input.includes("image"),
     // A subscription costs no money per call, only allowance.
     ...(used.length ? { costUsd: 0, allowanceUsed: Math.max(...used) } : list === undefined ? {} : { costUsd: list }),
-    ...(list === undefined ? {} : { listUsd: list }),
+    ...(list !== undefined ? { listUsd: list } : signIn ? { listUsd: 0 } : {}),
   }
 }

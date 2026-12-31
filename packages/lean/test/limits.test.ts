@@ -508,7 +508,7 @@ for (const directory of [".", "other"])
     expect(paid().length).toBeLessThan(5)
     expect(sent(paid().at(-1))).toContain(`${REACHED}: session money, limit 2.00 USD`)
     expect(lines.map((line) => line.limit)).toContain("session: 2.00 USD")
-  }, 60_000)
+  })
 
 test("a session that another one created counts for it after a restart, one that was only written to does not", async () => {
   const limits = { enabled: true, session: { minutes: 60, dollars: 1 }, agent: roomy }
@@ -566,7 +566,7 @@ test("model calls of one running script are stopped at the money limit", async (
   expect(provider.requests.filter(isCall).length).toBeGreaterThan(2)
   expect(await until(stops, (items) => items.length > 0)).toMatchObject([{ session: id, limit: "session: 1.00 USD" }])
   expect(took).toBeLessThan(15_000)
-}, 60_000)
+})
 
 const jump = (tool: TestTool.Tool, minutes: number) =>
   writeFile(path.join(tool.project, "clock.txt"), String(minutes * 60_000))
