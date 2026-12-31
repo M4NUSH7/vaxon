@@ -128,6 +128,8 @@ It is experimental: its name and shape may still change. It does not run after i
 work such as a manual compaction. Input the hook admits runs in the same execution instead of the Session going idle,
 so a plugin that always admits input must bound its own loop.
 
+The `experimental.idle.before` hook runs before `experimental.idle` at the same point, with the same `event`. When input was admitted in it, `experimental.idle` is skipped for that round.
+
 `event.background` lists background shells and subagents still running for the Session or its descendants. When one of
 the Session's own shells or subagents finishes, its notice wakes the Session and the hook runs again, so a plugin that
 waits for that work can return. Work a descendant owns, such as a shell a subagent left running, wakes that

@@ -9,6 +9,8 @@ export interface Task {
   readonly files: Readonly<Record<string, string>>
   /** Sent one after the other in one session, each after the turn before has ended. */
   readonly prompts: readonly string[]
+  /** Files written into the project just before each prompt, by relative path. */
+  readonly turns?: readonly Readonly<Record<string, string>>[]
   /** Runs in the project folder after the last turn; exit code 0 is a pass. It is never shown to the model. */
   readonly check: string
   /** For all turns together. */

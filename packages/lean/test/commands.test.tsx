@@ -404,6 +404,23 @@ test("without a list of the project the title says nothing of one", async () => 
   expect(app.frame()).not.toContain(THEIRS)
 })
 
+test("a refused entry in the user's own list is named in the title", async () => {
+  await using app = await launch({ text: file({ checks: { quick: ["a", 7] } }) })
+  await app.command("settings", "Open settings")
+  await app.choose("Quick checks", "Appearance")
+  await app.shows("Quick checks (a value of yours was refused)")
+})
+
+test("a project list with a good value of the user keeps the title as it was", async () => {
+  await using app = await launch({
+    text: file({ checks: { mode: "report", quick: ["a"] } }),
+    project: { checks: { quick: ["x"] } },
+  })
+  await app.command("receipt", RECEIPT)
+  await app.choose("Quick checks", "Receipt")
+  await app.shows(`Quick checks (${THEIRS})`)
+})
+
 test("a list does not open when the engine does not say what the user's own entries are", async () => {
   const limit = { value: Infinity }
   const text = file({ checks: { mode: "report", quick: ["a"] } })
@@ -615,13 +632,13 @@ test("the real engine tells the user's own section apart from the project's", as
 })
 
 /** Options of an interface that talks to a real engine. */
-const connected = (tool: TestTool.Tool): Parameters<typeof createAppFixture>[0] => ({
+const connected = (tool: TestTool.Tool, folder = tool.project): Parameters<typeof createAppFixture>[0] => ({
   config: { animations: false },
   height: 50,
   width: 120,
   fetch: async (url, request) => {
     const target = new URL(url.pathname + url.search, tool.url)
-    if (target.searchParams.has("location[directory]")) target.searchParams.set("location[directory]", tool.project)
+    if (target.searchParams.has("location[directory]")) target.searchParams.set("location[directory]", folder)
     const headers = new Headers(request.headers)
     headers.set("authorization", `Basic ${btoa(`vaxon:${tool.password}`)}`)
     headers.set("accept-encoding", "identity")
@@ -733,6 +750,68 @@ test("the real engine removes a value above one that is already wrong", async ()
     expect(parse(text).lean.checks).toEqual({ mode: "never-heard" })
   } finally {
     await tool.stop()
+  }
+})
+
+test("a refused value of a project's file is not named as a value of the user", async () => {
+  const provider = FakeProvider.start(() => ({ text: "done" }))
+  const tool = await TestTool.start({
+    userFiles: {
+      "vaxon.jsonc": `{
+  "model": "test/default",
+  "providers": ${JSON.stringify({ test: provider.settings(["default"]) })},
+  "lean": { "checks": { "mode": "report", "quick": ["a"] } }
+}`,
+    },
+    files: {
+      "vaxon.json": JSON.stringify({ lean: { checks: { quick: ["x"] } } }),
+      "vaxon.jsonc": JSON.stringify({ lean: { checks: { quick: ["y", 7] } } }),
+    },
+  })
+  try {
+    await using setup = await createAppFixture(connected(tool))
+    const app = drive(setup)
+    await setup.ready
+    await app.until(() => LeanTui.settingValue(["checks", "mode"]) === "report")
+    await app.command("receipt", RECEIPT)
+    await app.choose("Quick checks", "Receipt")
+    await app.shows(`Quick checks (${THEIRS})`)
+    expect(app.frame()).not.toContain("a value of yours was refused")
+  } finally {
+    await tool.stop()
+    await provider.stop()
+  }
+})
+
+test("a refused value of the project's file is not the user's when the interface is open in a folder below it", async () => {
+  const provider = FakeProvider.start(() => ({ text: "done" }))
+  const tool = await TestTool.start({
+    userFiles: {
+      "vaxon.jsonc": `{
+  "model": "test/default",
+  "providers": ${JSON.stringify({ test: provider.settings(["default"]) })},
+  "lean": { "checks": { "mode": "report", "quick": ["a"] } }
+}`,
+    },
+    files: {
+      "vaxon.json": JSON.stringify({ lean: { checks: { quick: ["x"] } } }),
+      "vaxon.jsonc": JSON.stringify({ lean: { checks: { quick: ["y", 7] } } }),
+      "below/readme.md": "one folder down",
+    },
+  })
+  try {
+    expect(Bun.spawnSync(["git", "init", "-q"], { cwd: tool.project }).success).toBe(true)
+    await using setup = await createAppFixture(connected(tool, path.join(tool.project, "below")))
+    const app = drive(setup)
+    await setup.ready
+    await app.until(() => LeanTui.settingValue(["checks", "mode"]) === "report")
+    await app.command("receipt", RECEIPT)
+    await app.choose("Quick checks", "Receipt")
+    await app.shows(`Quick checks (${THEIRS})`)
+    expect(app.frame()).not.toContain("a value of yours was refused")
+  } finally {
+    await tool.stop()
+    await provider.stop()
   }
 })
 

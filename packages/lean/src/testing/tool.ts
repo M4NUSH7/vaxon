@@ -8,6 +8,8 @@ import { TestBlock } from "./block"
 
 const cli = path.join(import.meta.dir, "../../../cli")
 const password = "test-password"
+/** Below the 30 seconds of a test, so that a command that hangs says how far it came. */
+const RUN_LIMIT = 22_000
 
 export interface Options {
   /** The user's settings file. */
@@ -38,7 +40,7 @@ export interface Tool {
   /** Sends a message and waits until the session is idle. */
   readonly prompt: (sessionID: string, text: string) => Promise<void>
   /** Runs a command line of the tool with the same folders. */
-  readonly run: (args: ReadonlyArray<string>) => Promise<{ code: number; text: string }>
+  readonly run: (args: ReadonlyArray<string>, milliseconds?: number) => Promise<{ code: number; text: string }>
   readonly output: () => string
   /** Hosts outside this PC that the tool or its children tried so far, once each. None of them was reached. */
   readonly blocked: () => ReadonlyArray<string>
@@ -133,7 +135,7 @@ export async function start(options: Options = {}): Promise<Tool> {
       await api("POST", `/api/session/${sessionID}/prompt`, { text })
       await api("POST", `/api/experimental/session/${sessionID}/wait`)
     },
-    run: async (args) => {
+    run: async (args, milliseconds = RUN_LIMIT) => {
       const run = Bun.spawn([...command(block), ...args], {
         cwd: project,
         // A server that the command starts itself gets no flags from here: without these it sees the real network.
@@ -142,12 +144,22 @@ export async function start(options: Options = {}): Promise<Tool> {
         stdout: "pipe",
         stderr: "pipe",
       })
-      const [code, out, err] = await Promise.all([
-        run.exited,
-        new Response(run.stdout).text(),
-        new Response(run.stderr).text(),
+      const said = { out: "", err: "" }
+      const read = async (stream: ReadableStream<Uint8Array>, name: "out" | "err") => {
+        const decoder = new TextDecoder()
+        for await (const chunk of stream) said[name] += decoder.decode(chunk, { stream: true })
+      }
+      const started = Date.now()
+      const ended = await Promise.race([
+        Promise.all([run.exited, read(run.stdout, "out"), read(run.stderr, "err")]),
+        Bun.sleep(milliseconds),
       ])
-      return { code, text: out + err }
+      if (ended) return { code: ended[0], text: said.out + said.err }
+      run.kill("SIGKILL")
+      const seconds = ((Date.now() - started) / 1000).toFixed(1)
+      throw new Error(
+        `${args.join(" ")} did not end in ${seconds} s.\nstdout: ${said.out}\nstderr: ${said.err}\nserver: ${seen.text.slice(-3000)}`,
+      )
     },
     output: () => seen.text,
     blocked: block.hosts,

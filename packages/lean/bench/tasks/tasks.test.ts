@@ -128,6 +128,38 @@ describe.concurrent.each(tasks.map((task) => [task.id, task] as const))("%s, the
   })
 })
 
+describe.concurrent.each(tasks.map((task) => [task.id, task] as const))("%s, the checks of its turns", (_, task) => {
+  const turns = task.turns ?? []
+
+  test("gives each step of a long task its whole example, and the others none", () => {
+    if (!task.id.startsWith("session-")) {
+      expect(task.turns).toBeUndefined()
+      return
+    }
+    expect(task.turns).toHaveLength(10)
+    const hidden = read(join(import.meta.dirname, "items", task.id))["check.js"]
+    for (const turn of turns) {
+      expect(Object.keys(turn)).toEqual(["example.js"])
+      const text = turn["example.js"] ?? ""
+      expect(text).not.toContain("harness")
+      expect(text).not.toContain("check.js")
+      expect(text).not.toBe(hidden)
+    }
+  })
+
+  test("passes every turn with the known solution and prints nothing", async () => {
+    for (const turn of turns)
+      expect(await judge(task, { ...task.files, ...solution(task.id), ...turn }, "bun example.js")).toEqual({
+        code: 0,
+        output: "",
+      })
+  })
+
+  test("fails every turn on the start state", async () => {
+    for (const turn of turns) expect((await judge(task, { ...task.files, ...turn }, "bun example.js")).code).not.toBe(0)
+  })
+})
+
 describe.concurrent("a check", () => {
   const task = tasks[0]!
   const only = Object.keys(solution(task.id))[0]!

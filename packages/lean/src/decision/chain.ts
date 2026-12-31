@@ -9,11 +9,12 @@ import { LeanRouteModels } from "../router/attach/models.js"
 import { redact } from "../secrets.js"
 import type { Ask, Decisions, Log } from "../services.js"
 import type { Settings } from "../settings.js"
+import { cleanup } from "./cleanup.js"
 import { LeanWording } from "./wording.js"
 
 export interface Dependencies {
   readonly generate: Pick<Context["experimental"]["generate"], "text" | "decisions">
-  readonly storage: Pick<Context["storage"], "get" | "set">
+  readonly storage: Pick<Context["storage"], "get" | "set" | "remove" | "scan">
   readonly settings: () => Settings
   readonly log: () => Log
 }
@@ -21,8 +22,8 @@ export interface Dependencies {
 /** The settings name no limit for the strong model, and a chat answer takes longer than a decision. */
 export const STRONG_SECONDS = 60
 
-const ANSWER = "decision.answer."
-const LINE = "decision.line."
+export const ANSWER = "decision.answer."
+export const LINE = "decision.line."
 
 /** What the engine says about the use of an answer; each field only when the provider reports it. */
 interface Reported {
@@ -110,6 +111,16 @@ const refused = (model: string): Tried => ({
 
 export function make(dependencies: Dependencies): Decisions {
   const { generate, storage, log } = dependencies
+  let started = false
+
+  const sweep = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) => cleanup(storage, now)),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.logWarning("old decisions could not be removed", { cause }),
+    ),
+  )
 
   /** The strong model answers the same questions as text; the call is written like any other model call. */
   const strong = Effect.fnUntraced(function* (ask: Ask, cleaned: LeanWording.Cleaned, model: string) {
@@ -181,6 +192,10 @@ export function make(dependencies: Dependencies): Decisions {
 
   const ask: Decisions["ask"] = Effect.fn("LeanDecision.ask")(function* (input) {
     if (!input.questions.length) return
+    if (!started) {
+      started = true
+      yield* Effect.forkDetach(sweep, { startImmediately: true })
+    }
     const cleaned = LeanWording.clean(input)
     const at = yield* Clock.currentTimeMillis
     const replayed = dependencies.settings().decision.replay ? yield* stored(cleaned) : undefined
@@ -192,6 +207,7 @@ export function make(dependencies: Dependencies): Decisions {
       yield* storage.set(ANSWER + cleaned.hash, {
         weights: Object.fromEntries(answer.weights),
         answeredBy: answer.answeredBy,
+        at,
         ...(all ? { used: all } : {}),
       })
 

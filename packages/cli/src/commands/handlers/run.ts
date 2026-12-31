@@ -21,10 +21,17 @@ export default Runtime.handler(Commands.commands.run, (input) =>
       // [lean] beside the run, which never waits for it: a project's settings that were not loaded are named once
       const asking = new AbortController()
       const target = { url: server.endpoint.url, headers: Service.headers(server.endpoint) }
-      const folder = Option.isSome(input.session)
-        ? LeanTrustLine.folder(target, input.session.value, asking.signal)
-        : Promise.resolve(undefined)
-      const line = folder.then((found) => LeanTrustLine.write(target, found ?? process.cwd(), asking.signal))
+      // [lean] with --worktree the request starts once the folder of the session is known
+      let line: Promise<void> | undefined
+      const located = (directory: string) => {
+        line ??= LeanTrustLine.write(target, directory, asking.signal)
+      }
+      if (Option.isNone(input.worktree)) {
+        const folder = Option.isSome(input.session)
+          ? LeanTrustLine.folder(target, input.session.value, asking.signal)
+          : Promise.resolve(undefined)
+        line = folder.then((found) => LeanTrustLine.write(target, found ?? process.cwd(), asking.signal))
+      }
       const done = runNonInteractive(
         {
           server,
@@ -33,6 +40,7 @@ export default Runtime.handler(Commands.commands.run, (input) =>
           session: Option.getOrUndefined(input.session),
           fork: input.fork,
           worktree: Option.getOrUndefined(input.worktree),
+          located: Option.isSome(input.worktree) ? located : undefined,
           model: Option.getOrUndefined(input.model),
           agent: Option.getOrUndefined(input.agent),
           format: input.format,
@@ -44,9 +52,18 @@ export default Runtime.handler(Commands.commands.run, (input) =>
         },
         controller.signal,
       )
-        .then(() => {
-          const late = setTimeout(() => asking.abort(), 2000)
-          return line.finally(() => clearTimeout(late))
+        .then(async () => {
+          // [lean] a failed run ends the request at once; else it gets 300 ms after the end
+          if (process.exitCode !== undefined && process.exitCode !== 0) {
+            asking.abort()
+            return
+          }
+          const late = setTimeout(() => asking.abort(), 300)
+          try {
+            await line
+          } finally {
+            clearTimeout(late)
+          }
         })
         .then(() => resume(Effect.void))
       return Effect.promise(() => {

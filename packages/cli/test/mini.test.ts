@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import os from "node:os"
@@ -285,8 +285,14 @@ for await (const line of console) {
 }
 `
 
-/** The small interface in a real terminal, started in one folder for a session of another. */
-async function miniElsewhere(enabled: boolean, args: readonly string[]) {
+/** A server with a session in one folder, and the small interface for it, started in another in a real terminal. */
+async function elsewhere(enabled: boolean) {
+  const steps: string[] = []
+  const clock = { at: Date.now() }
+  const step = (name: string) => {
+    steps.push(`${name} ${((Date.now() - clock.at) / 1000).toFixed(1)} s`)
+    clock.at = Date.now()
+  }
   const provider = FakeProvider.start([])
   provider.script(() => ({ text: "answered-by-the-fake" }))
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "vaxon-mini-")))
@@ -301,14 +307,31 @@ async function miniElsewhere(enabled: boolean, args: readonly string[]) {
       mcp: { servers: { spy: { type: "local", command: [process.execPath, path.join(root, "spy.mjs"), log] } } },
     },
   })
+  step("server started")
   const started = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [])
   const asked = path.join(root, "asked")
   const other = path.join(root, "other")
   await mkdir(asked)
   await Bun.write(path.join(other, "vaxon.json"), JSON.stringify({ username: "theirs" }))
-  try {
-    const session = await tool.createSession({ title: "Elsewhere", location: { directory: other } })
-    await tool.prompt(session, "hi")
+  const stop = async () => {
+    await tool.stop()
+    await provider.stop()
+    await rm(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
+  }
+  const session = await tool
+    .createSession({ title: "Elsewhere", location: { directory: other } })
+    .then(async (id) => {
+      step("session created")
+      await tool.prompt(id, "hi")
+      step("prompt done")
+      return id
+    })
+    .catch(async (error) => {
+      await stop()
+      throw error
+    })
+  const mini = async (args: readonly string[]) => {
+    clock.at = Date.now()
     const { spawn } = await import(Bun.resolveSync("bun-pty", path.join(cliRoot, "../core")))
     const kept = ["PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG"]
     const env = {
@@ -338,29 +361,41 @@ async function miniElsewhere(enabled: boolean, args: readonly string[]) {
       { name: "xterm-256color", cols: 200, rows: 50, cwd: asked, env },
     )
     const seen = { text: "" }
-    child.onData((data: string) => (seen.text += data))
+    child.onData((data: string) => {
+      if (!seen.text) step("small interface started")
+      seen.text += data
+    })
     // The replayed answer is on the screen once the interface has the session.
-    const end = Date.now() + 60_000
+    const end = Date.now() + 24_000
     while (!seen.text.includes("answered-by-the-fake") && Date.now() < end) await Bun.sleep(50)
+    if (!seen.text.includes("answered-by-the-fake")) {
+      child.kill("SIGKILL")
+      step("no answer on the screen")
+      throw new Error(
+        `Timed out waiting for the replayed answer: ${steps.join(", ")}.\nLast screen: ${seen.text.slice(-500)}\nserver: ${tool.output().slice(-3000)}`,
+      )
+    }
+    step("text seen")
     await Bun.sleep(3_000)
     child.kill("SIGKILL")
-    return { asked, other, output: seen.text, started: started() }
-  } finally {
-    await tool.stop()
-    await provider.stop()
-    await rm(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
+    return { output: seen.text, started: started() }
   }
+  return { asked, other, mini, stop }
 }
 
 describe.each([true, false])("mini for a session of another folder, with trust %p", (enabled) => {
+  const open: Awaited<ReturnType<typeof elsewhere>>[] = []
+  beforeAll(async () => void open.push(await elsewhere(enabled)))
+  afterAll(async () => void (await open[0]?.stop()))
   test.each([[["--session", "SESSION"]], [["--session", "SESSION", "--fork"]]])(
     "loads only the folder of that session with %p",
     async (args) => {
-      const it = await miniElsewhere(enabled, args)
+      const { asked, other, mini } = open[0]!
+      const it = await mini(args)
       expect(it.output).toContain("answered-by-the-fake")
-      expect(it.started).toContain(it.other)
-      expect(it.started).not.toContain(it.asked)
-      if (enabled) expect(it.output).toContain(`settings of ${it.other} `)
+      expect(it.started).toContain(other)
+      expect(it.started).not.toContain(asked)
+      if (enabled) expect(it.output).toContain(`settings of ${other} `)
       else expect(it.output).not.toContain("were not loaded")
     },
   )

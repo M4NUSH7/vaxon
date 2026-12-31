@@ -93,7 +93,7 @@ async function editor(enabled: boolean) {
               .slice(0, -1)
               .map((line) => JSON.parse(line))
               .find((message) => message.id === id && !("method" in message))
-          await until(() => answer() || child.exitCode !== null)
+          await until(() => answer() || child.exitCode !== null, `the answer to ${method}`)
           const message = answer()
           if (!message?.result) throw new Error(`${method}: ${JSON.stringify(message)}\n${seen.err}`)
           return message.result
@@ -103,9 +103,10 @@ async function editor(enabled: boolean) {
   }
 }
 
-async function until(done: () => unknown, milliseconds = 60_000) {
+async function until(done: () => unknown, what: string, milliseconds = 20_000) {
   const end = Date.now() + milliseconds
   while (!done() && Date.now() < end) await Bun.sleep(25)
+  if (!done()) throw new Error(`Timed out after ${milliseconds}ms waiting for ${what}`)
 }
 
 const initialize = { protocolVersion: 1, clientCapabilities: {} }
@@ -118,7 +119,10 @@ describe.each([true, false])("vaxon acp with trust %p", (enabled) => {
       const it = await editor(enabled)
       const agent = await it.agent()
       await agent.request("initialize", initialize)
-      await until(() => it.started().length > 0, 8_000)
+      // Timeout is the expected outcome: nothing should start.
+      await until(() => it.started().length > 0, "no MCP server to start before a session is asked for", 8_000).catch(
+        () => undefined,
+      )
       expect(it.started()).toEqual([])
       expect(lines(agent.errors())).toEqual([])
     },
@@ -131,7 +135,10 @@ describe.each([true, false])("vaxon acp with trust %p", (enabled) => {
       const agent = await it.agent()
       await agent.request("initialize", initialize)
       for (const _ of [1, 2]) await agent.request("session/new", { cwd: it.project, mcpServers: [] })
-      await until(() => it.started().length > 0 && (!enabled || lines(agent.errors()).length > 0))
+      await until(
+        () => it.started().length > 0 && (!enabled || lines(agent.errors()).length > 0),
+        "the MCP server to start and the settings notice",
+      )
       // Time for a second line, or for a second folder.
       await Bun.sleep(3_000)
       expect(it.started()).toEqual([it.project])
@@ -153,7 +160,7 @@ describe.each([true, false])("vaxon acp with trust %p", (enabled) => {
       const agent = await it.agent()
       await agent.request("initialize", initialize)
       await agent.request(method, { sessionId: created.sessionId, cwd: it.project, mcpServers: [] })
-      await until(() => !enabled || lines(agent.errors()).length > 0, 20_000)
+      await until(() => !enabled || lines(agent.errors()).length > 0, "the settings notice", 20_000)
       expect(lines(agent.errors())).toHaveLength(enabled ? 1 : 0)
       expect(it.started()).not.toContain(it.start)
     },

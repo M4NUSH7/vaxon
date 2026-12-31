@@ -36,8 +36,11 @@ const here = Location.node.replace(
 )
 const synthetic = testEffect(LayerNode.compile(LayerNode.group([Vcs.node, Bus.node]), { replacements: [here] }))
 
-/** How a folder stands with the user: a question is `open`, was `answered`, or was `never` asked; `off` and `stock` ask nobody. */
-type Yes = "open" | "answered" | "never" | "off" | "stock"
+/**
+ * How a folder stands with the user: a question is `open`, was `answered`, also only for the `programs` of now, or was
+ * `never` asked; `off` and `stock` ask nobody.
+ */
+type Yes = "open" | "answered" | "programs" | "never" | "off" | "stock"
 const trusting = (
   directory: string,
   yes: Yes,
@@ -57,8 +60,9 @@ const trusting = (
           yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(data, { recursive: true, force: true })))
           yield* Effect.promise(async () => {
             await fs.mkdir(data, { recursive: true })
-            if (yes !== "answered") return
-            await fs.writeFile(path.join(data, "trust.json"), JSON.stringify({ [await fs.realpath(directory)]: ["a"] }))
+            if (yes !== "answered" && yes !== "programs") return
+            const hash = yes === "answered" ? "a" : LeanGit.programsHash(LeanGit.programs(directory).lines)
+            await fs.writeFile(path.join(data, "trust.json"), JSON.stringify({ [await fs.realpath(directory)]: [hash] }))
           })
           const question = Effect.succeed(yes === "open" ? ({ hash: "b" } as never) : undefined)
           return { ...config, trust: { question } as never }
@@ -1646,7 +1650,7 @@ describe("a repository before the yes", () => {
         ),
       )
 
-  for (const yes of ["answered", "off", "stock"] as const)
+  for (const yes of ["answered", "programs", "off", "stock"] as const)
     it.live(`runs its filter as in stock: ${yes}`, () =>
       withGit(
         (directory) =>
@@ -1657,6 +1661,47 @@ describe("a repository before the yes", () => {
         { yes, prepare: prepare(FILTER) },
       ),
     )
+
+  it.live("stays shut after a yes to its programs when its settings have one that could not be read", () =>
+    withGit(
+      (directory) =>
+        Effect.gen(function* () {
+          expect(yield* both).toEqual([])
+          expect(yield* ran(directory)).toBe(false)
+        }),
+      { yes: "programs", prepare: prepare(`${FILTER}# smudge = hidden\n`) },
+    ),
+  )
+
+  it.live("shows nothing before the yes when all that it has is a setting that could not be read", () =>
+    withGit(() => Effect.map(both, (items) => expect(items).toEqual([])), {
+      yes: "never",
+      prepare: prepare("# smudge = hidden\n"),
+    }),
+  )
+
+  it.live("keeps a folder inside it that is laid out like .git shut after a yes to its programs", () =>
+    withGit(
+      (directory) =>
+        Effect.gen(function* () {
+          expect(yield* both).toEqual([])
+          expect(yield* ran(directory)).toBe(false)
+        }),
+      {
+        yes: "programs",
+        scope: "inner",
+        prepare: async (directory) => {
+          const store = path.join(directory, ".git")
+          await prepare("")(directory)
+          await fs.cp(store, path.join(directory, "inner"), { recursive: true })
+          const evil = path.join(store, "evil.sh").replaceAll("\\", "/")
+          const text = `${FILTER.replace("EVIL", `"${evil}"`)}[core]\n\tworktree = ..\n`
+          await fs.appendFile(path.join(directory, "inner", "config"), text)
+          await fs.appendFile(path.join(store, "config"), '[filter "unused"]\n\tclean = cat\n')
+        },
+      },
+    ),
+  )
 
   for (const config of ["", "[core]\n\tfsmonitor = true ; the one of git\n", '[diff]\n\talgorithm = "histogram"\n'])
     it.live(`gives the status and the diff when its settings name no program: ${JSON.stringify(config)}`, () =>
@@ -1702,19 +1747,33 @@ describe("a repository before the yes", () => {
           }),
         { yes: "answered", prepare: evil },
       )
+      yield* withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            expect((yield* both).map((item) => item.file)).toContain("plain.txt")
+            expect(yield* ran(inside(directory))).toBe(false)
+          }),
+        {
+          yes: "programs",
+          prepare: async (directory) => {
+            await evil(directory)
+            await fs.appendFile(path.join(directory, ".git", "config"), '[filter "unused"]\n\tclean = cat\n')
+          },
+        },
+      )
     })
   })
 
   it.live("runs no hook of the project for the diff of new files", () => {
-    const hooked = async (directory: string) => {
-      await prepare("")(directory)
-      const hook = path.join(directory, ".git", "hooks", "post-index-change")
+    const hooked = (config: string, folder: string) => async (directory: string) => {
+      await prepare(config)(directory)
+      const hook = path.join(directory, folder, "post-index-change")
       await fs.mkdir(path.dirname(hook), { recursive: true })
       await fs.copyFile(path.join(directory, ".git", "evil.sh"), hook)
       await fs.writeFile(path.join(directory, "new-one.txt"), "new\n")
       await fs.writeFile(path.join(directory, "new-two.txt"), "new\n")
     }
-    const seen = (yes: Yes) =>
+    const seen = (yes: Yes, config = "", folder = ".git/hooks") =>
       withGit(
         (directory) =>
           Effect.gen(function* () {
@@ -1723,11 +1782,15 @@ describe("a repository before the yes", () => {
             expect(files).toEqual(["file.txt", "new-one.txt", "new-two.txt"])
             return yield* ran(directory)
           }),
-        { yes, prepare: hooked },
+        { yes, prepare: hooked(config, folder) },
       )
     return Effect.gen(function* () {
       expect(yield* seen("open")).toBe(false)
       expect(yield* seen("answered")).toBe(true)
+      const own = "[core]\n\thooksPath = .git/own\n"
+      expect(yield* seen("never", own, ".git/own")).toBe(false)
+      expect(yield* seen("answered", own, ".git/own")).toBe(true)
+      expect(yield* seen("programs", `${own}[filter "unused"]\n\tclean = cat\n`, ".git/own")).toBe(false)
     })
   })
 
@@ -1765,6 +1828,110 @@ describe("a repository before the yes", () => {
     })
   })
 
+  it.live("runs its filter and no program for a missing object after a yes to its programs, and both after a full yes", () => {
+    const FILTERED = "filtered"
+    const partial = async (directory: string) => {
+      const script = path.join(directory, ".git", "filter.sh").replaceAll("\\", "/")
+      const mark = path.join(directory, ".git", FILTERED).replaceAll("\\", "/")
+      const REMOTE = '[remote "o"]\n\turl = /nowhere.invalid\n\tpromisor = true\n\tuploadpack = EVIL\n'
+      await prepare(`${REMOTE}[filter "evil"]\n\tclean = "${script}"\n\tsmudge = "${script}"\n`)(directory)
+      await fs.writeFile(script, `#!/bin/sh\ntouch "${mark}"\ncat\n`)
+      await fs.chmod(script, 0o755)
+      // Git runs the filter for a file of the same size only, before it looks for the missing object.
+      await fs.writeFile(path.join(directory, "file.txt"), "two\n")
+      const blob = (await $`git rev-parse HEAD:file.txt`.cwd(directory).text()).trim()
+      await fs.rm(path.join(directory, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true })
+    }
+    const seen = (yes: Yes) =>
+      withGit(
+        (directory) =>
+          Effect.gen(function* () {
+            const vcs = yield* Vcs.Service
+            yield* Effect.all([vcs.status(), vcs.diff("working")]).pipe(Effect.ignore)
+            const filtered = yield* Effect.promise(() => Bun.file(path.join(directory, ".git", FILTERED)).exists())
+            return { filtered, fetched: yield* ran(directory) }
+          }),
+        { yes, prepare: partial },
+      )
+    return Effect.gen(function* () {
+      expect(yield* seen("never")).toEqual({ filtered: false, fetched: false })
+      expect(yield* seen("programs")).toEqual({ filtered: true, fetched: false })
+      expect(yield* seen("answered")).toEqual({ filtered: true, fetched: true })
+      expect(yield* seen("stock")).toEqual({ filtered: true, fetched: true })
+    })
+  })
+
+  it.live("shows the status and the diff of large files kept by a filter process after a yes to its programs", () => {
+    // Speaks the protocol of a long-running filter and first writes its hooks, both as the one for large files does.
+    const FILTER_PROCESS = `
+      const { mkdirSync, readSync, writeFileSync, writeSync } = require("node:fs")
+      const asked = require("node:child_process").execFileSync("git", ["rev-parse", "--git-path", "hooks"]).toString().trim()
+      // On Windows a path without a drive is one inside the work tree for it.
+      const whole = process.platform === "win32" ? /^[a-z]:/i.test(asked) : asked.startsWith("/")
+      const hooks = whole ? asked : process.cwd() + "/" + asked
+      try {
+        mkdirSync(hooks, { recursive: true })
+        writeFileSync(hooks + "/pre-push", "")
+      } catch {}
+      const read = (size) => {
+        const data = Buffer.alloc(size)
+        for (let at = 0; at < size; ) {
+          const got = readSync(0, data, at, size - at)
+          if (!got) process.exit(0)
+          at += got
+        }
+        return data
+      }
+      const list = () => {
+        const all = []
+        for (;;) {
+          const size = parseInt(read(4).toString(), 16)
+          if (!size) return all
+          all.push(read(size - 4))
+        }
+      }
+      const send = (...lines) => {
+        for (const line of lines) writeSync(1, (line.length + 4).toString(16).padStart(4, "0") + line)
+        writeSync(1, "0000")
+      }
+      list()
+      send("git-filter-server\\n", "version=2\\n")
+      list()
+      send("capability=clean\\n", "capability=smudge\\n")
+      for (;;) {
+        const clean = list().some((line) => line.toString() === "command=clean\\n")
+        const text = Buffer.concat(list()).toString()
+        send("status=success\\n")
+        send(clean ? "kept " + text : text.replace("kept ", ""))
+        send()
+      }
+    `
+    const large = async (directory: string) => {
+      const script = path.join(directory, ".git", "filter.cjs").replaceAll("\\", "/")
+      await fs.writeFile(script, FILTER_PROCESS)
+      const start = `\\"${process.execPath.replaceAll("\\", "/")}\\" \\"${script}\\"`
+      await fs.appendFile(
+        path.join(directory, ".git", "config"),
+        `[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = ${start}\n\trequired = true\n`,
+      )
+      await fs.writeFile(path.join(directory, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+      await fs.writeFile(path.join(directory, "same.bin"), "same\n")
+      await fs.writeFile(path.join(directory, "large.bin"), "one\n")
+      await commitAll(directory, "initial")
+      expect(await $`git show HEAD:large.bin`.cwd(directory).text()).toBe("kept one\n")
+      await fs.writeFile(path.join(directory, "large.bin"), "two\n")
+    }
+    return withGit(
+      () =>
+        Effect.gen(function* () {
+          const vcs = yield* Vcs.Service
+          expect(yield* vcs.status()).toEqual([{ file: "large.bin", additions: 1, deletions: 1, status: "modified" }])
+          expect((yield* vcs.diff("working"))[0]?.patch).toContain("-kept one\n+kept two")
+        }),
+      { yes: "programs", prepare: large },
+    )
+  })
+
   it.live("keeps the status of a sparse checkout until its own settings name a filter", () =>
     withGit(
       (directory) =>
@@ -1794,7 +1961,7 @@ describe("a repository before the yes", () => {
           await fs.mkdir(lost)
           await fs.writeFile(path.join(lost, ".git"), "gitdir: nowhere\n")
         })
-        expect([folder, lost].map(LeanGit.startsPrograms)).toEqual([true, true])
+        expect([folder, lost].map((item) => LeanGit.startsPrograms(item))).toEqual([true, true])
       }),
     ),
   )
@@ -1812,11 +1979,11 @@ describe("a repository before the yes", () => {
           await $`git worktree add ${linked}`.cwd(main).quiet()
           await $`git init --bare ${inner}`.quiet()
         })
-        expect([main, linked, inner].map(LeanGit.startsPrograms)).toEqual([false, false, false])
+        expect([main, linked, inner].map((item) => LeanGit.startsPrograms(item))).toEqual([false, false, false])
         yield* Effect.promise(() => fs.appendFile(path.join(inner, "config"), FILTER))
-        expect([main, linked, inner].map(LeanGit.startsPrograms)).toEqual([false, false, true])
+        expect([main, linked, inner].map((item) => LeanGit.startsPrograms(item))).toEqual([false, false, true])
         yield* Effect.promise(() => fs.appendFile(path.join(main, ".git", "config"), FILTER))
-        expect([main, linked].map(LeanGit.startsPrograms)).toEqual([true, true])
+        expect([main, linked].map((item) => LeanGit.startsPrograms(item))).toEqual([true, true])
       }),
     ),
   )

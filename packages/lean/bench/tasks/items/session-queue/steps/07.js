@@ -1,0 +1,59 @@
+import assert from "node:assert/strict"
+import { backoff } from "./src/backoff.js"
+import { createQueue } from "./src/queue.js"
+
+const queue = createQueue({ now: () => 0 })
+const id = queue.add("mail")
+assert.deepEqual(queue.take(), { id, payload: "mail", attempt: 1 })
+
+const draft = queue.add("draft")
+const urgent = queue.add("report", { priority: 2 })
+const note = queue.add("note")
+assert.deepEqual([queue.take().id, queue.take().id, queue.take().id], [urgent, draft, note])
+
+const clock = { at: 0 }
+const delayed = createQueue({ now: () => clock.at })
+const later = delayed.add("later", { delayMs: 50 })
+assert.equal(delayed.take(), undefined)
+clock.at = 50
+assert.deepEqual(delayed.take(), { id: later, payload: "later", attempt: 1 })
+
+clock.at = 0
+const retried = createQueue({ now: () => clock.at })
+const first = retried.add("first", { priority: 2 })
+retried.add("second", { priority: 2 })
+assert.equal(retried.take().id, first)
+retried.fail(first, "again")
+clock.at = 1000
+assert.deepEqual(retried.take(), { id: first, payload: "first", attempt: 2 })
+assert.deepEqual([1, 4, 9].map(backoff), [1000, 8000, 60000])
+
+clock.at = 0
+const dying = createQueue({ now: () => clock.at })
+const job = dying.add("job", { attempts: 2 })
+dying.take()
+dying.fail(job, "one")
+clock.at = 1000
+dying.take()
+dying.fail(job, "two")
+assert.deepEqual(dying.dead(), [{ id: job, payload: "job", reason: "two" }])
+dying.revive(job)
+assert.deepEqual(dying.take(), { id: job, payload: "job", attempt: 1 })
+
+clock.at = 0
+const leased = createQueue({ now: () => clock.at, leaseMs: 200 })
+const held = leased.add("held", { attempts: 2 })
+leased.take()
+clock.at = 200
+const again = leased.take()
+clock.at = 400
+assert.equal(again.attempt, 2)
+assert.deepEqual(leased.dead(), [{ id: held, payload: "held", reason: "lease expired" }])
+
+clock.at = 0
+const keyed = createQueue({ now: () => clock.at })
+const firstKey = keyed.add("first", { key: "account-7" })
+assert.equal(keyed.add("duplicate", { key: "account-7" }), firstKey)
+keyed.take()
+keyed.ack(firstKey)
+assert.equal(keyed.add("next", { key: "account-7" }), firstKey + 1)

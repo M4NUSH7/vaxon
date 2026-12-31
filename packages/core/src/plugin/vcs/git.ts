@@ -47,7 +47,12 @@ export const Plugin = define({
     )
     const closed = Effect.map(
       waiting,
-      (held) => held && [location.directory, location.project.directory].some(LeanGit.startsPrograms),
+      (held) =>
+        // [lean] a yes to the shown programs opens the config of the project, not one that lies deeper
+        held === "rest"
+          ? LeanGit.startsPrograms(location.directory, location.project.directory)
+          : held === "all" &&
+            [location.directory, location.project.directory].some((item) => LeanGit.startsPrograms(item)),
     )
     const adapter = make(processes, waiting, {
       directory: location.directory,
@@ -94,7 +99,7 @@ export const Plugin = define({
  */
 function make(
   proc: AppProcess.Interface,
-  waiting: Effect.Effect<boolean>,
+  waiting: Effect.Effect<LeanGit.Waiting>,
   input: { directory: string; worktree: string },
 ) {
   // Listing commands scope pathspecs to the requested directory; per-file
@@ -190,7 +195,7 @@ interface PatchOptions extends GitDiffOptions {
 
 interface Ctx {
   readonly proc: AppProcess.Interface
-  readonly waiting: Effect.Effect<boolean>
+  readonly waiting: Effect.Effect<LeanGit.Waiting>
   readonly git: GitOps
   readonly directory: string
   readonly worktree: string
@@ -235,10 +240,10 @@ const count = (value: string) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function makeGit(proc: AppProcess.Interface, waiting: Effect.Effect<boolean>, env?: Record<string, string>) {
+function makeGit(proc: AppProcess.Interface, waiting: Effect.Effect<LeanGit.Waiting>, env?: Record<string, string>) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts: { cwd: string; maxOutputBytes?: number }) {
-      // [lean] before the yes git does not look into submodules, whose own settings can name programs too
+      // [lean] before a full yes git does not look into submodules, whose own settings can name programs too
       const held = yield* waiting
       const looks = args[0] === "status" || args[0] === "diff"
       const shut = held && looks ? [args[0]!, "--ignore-submodules=all", ...args.slice(1)] : args

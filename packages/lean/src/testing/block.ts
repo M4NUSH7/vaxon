@@ -48,9 +48,11 @@ export async function start(folder: string): Promise<Block> {
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       HTTP_PROXY: address,
       HTTPS_PROXY: address,
-      // curl and git read this one in small letters only.
+      // curl and git read these in small letters only.
       http_proxy: address,
+      https_proxy: address,
       NO_PROXY: "127.0.0.1,localhost,::1",
+      no_proxy: "127.0.0.1,localhost,::1",
     },
     hosts,
     stop: () => {

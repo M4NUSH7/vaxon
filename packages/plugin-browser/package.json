@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@vaxon/plugin-browser",
   "private": true,
-  "version": "2.7.0",
+  "version": "0.0.0",
   "description": "Vaxon's desktop browser plugin",
   "type": "module",
   "license": "MIT",

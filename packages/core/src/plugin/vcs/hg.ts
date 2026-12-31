@@ -38,7 +38,7 @@ export const Plugin = define({
 
     const processes = yield* AppProcess.Service
     const fs = yield* FSUtil.Service
-    // [lean] before the yes the settings of the repository load no code
+    // [lean] before a full yes the settings of the repository load no code
     const context = yield* Effect.context<FSUtil.Service | Global.Service>()
     const waiting = LeanGit.waiting(yield* Lean.Service, (yield* Config.Service).trust, location.project)
     const variables = Effect.map(waiting, (held) => ({ HGPLAIN: "1", ...(held && LeanGit.SKIP_HGRC) })).pipe(

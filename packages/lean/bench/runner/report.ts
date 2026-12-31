@@ -19,6 +19,26 @@ export interface Summary {
   readonly tokens: Tokens
 }
 
+/** A run that broke, as `broken.jsonl` holds it; `known` is false when `usd` is the most it was allowed to spend. */
+export interface Lost {
+  /** The same as in `open.json` while the run was open; lines of earlier versions have none. */
+  readonly id?: string
+  readonly task: string
+  readonly arm: string
+  readonly run: number
+  readonly usd: number
+  readonly known: boolean
+}
+
+/** What the broken runs cost, in one line; nothing without one. */
+export function broken(runs: readonly Lost[]) {
+  if (!runs.length) return undefined
+  const sum = (own: readonly Lost[]) => `$${own.reduce((total, run) => total + run.usd, 0).toFixed(4)}`
+  const open = runs.filter((run) => !run.known)
+  const bound = open.length ? `; ${sum(open)} of it is an upper bound` : ""
+  return `Broken runs: ${sum(runs)} spent, in no arm above${bound}.`
+}
+
 /** One line per arm, in the order of their names. */
 export function summarize(results: readonly Result[]): Summary[] {
   return [...new Set(results.map((result) => result.setup))].sort().map((setup) => {

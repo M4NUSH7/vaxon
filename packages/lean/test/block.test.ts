@@ -10,7 +10,13 @@ import { TestTool } from "../src/testing/tool"
 const NAME = "blocked.invalid"
 const ADDRESS = "192.0.2.1"
 const message = (host: string) => `Blocked by the test tool: ${host} is not on this PC`
-const PROXIES = { HTTP_PROXY: undefined, HTTPS_PROXY: undefined, http_proxy: undefined }
+const PROXIES = {
+  HTTP_PROXY: undefined,
+  HTTPS_PROXY: undefined,
+  http_proxy: undefined,
+  https_proxy: undefined,
+  no_proxy: undefined,
+}
 
 const open: (() => unknown)[] = []
 afterEach(async () => {
@@ -65,6 +71,27 @@ for (const runtime of [process.execPath, Bun.which("node")])
       expect(hosts()).toContain(NAME)
     },
   )
+
+test("a child gets the address of the block in the small-letter proxy names", async () => {
+  const before = process.env.https_proxy
+  process.env.https_proxy = "http://192.0.2.1:9"
+  try {
+    const { env, run } = await block()
+    const { out, err } = await run([
+      process.execPath,
+      "-e",
+      `console.log(JSON.stringify({ http_proxy: process.env.http_proxy, https_proxy: process.env.https_proxy, no_proxy: process.env.no_proxy }))`,
+    ])
+    if (!out.startsWith("{")) throw new Error(out + err)
+    const printed = JSON.parse(out) as Record<string, unknown>
+    expect(printed.http_proxy).toBe(env.HTTP_PROXY)
+    expect(printed.https_proxy).toBe(env.HTTP_PROXY)
+    expect(printed.no_proxy).toBe(env.NO_PROXY)
+  } finally {
+    if (before === undefined) delete process.env.https_proxy
+    else process.env.https_proxy = before
+  }
+})
 
 test("what the block cannot replace meets a proxy that names the host and sends nothing on", async () => {
   const { args, hosts, run, script } = await block()
