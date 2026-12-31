@@ -40,8 +40,8 @@ export const Plugin = define({
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const subagents = yield* SubagentJob.Service
-    const load = Effect.fn("ConfigCommandPlugin.load")(function* () {
-      return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
+    const load = Effect.fn("ConfigCommandPlugin.load")(function* (entries: readonly Entry[]) {
+      return yield* Effect.forEach(entries, loadEntry).pipe(Effect.map((documents) => documents.flat()))
     })
     const loaded = yield* ConfigEntryObserver.observeSources({
       config,

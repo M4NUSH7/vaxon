@@ -1,4 +1,3 @@
-# Written as .gitignore in the public tree by `wf publish`.
 node_modules/
 dist/
 dist-node/

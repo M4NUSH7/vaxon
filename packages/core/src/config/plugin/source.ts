@@ -45,6 +45,7 @@ export const layer = Layer.effect(
     const global = yield* Global.Service
     const configuredChanges = yield* PubSub.unbounded<void>()
     const watched = new Set<string>()
+    let scanned = false // [lean]
 
     // Configured local plugins can live outside config roots, where the
     // config change feed cannot see them; watch those targets directly.
@@ -78,7 +79,11 @@ export const layer = Layer.effect(
 
     return Service.of({
       operations: Effect.fn("ConfigPluginSource.operations")(function* () {
-        const entries = yield* config.entries()
+        // [lean] a plugin whose files changed after their yes keeps running as it is: the supervisor takes a failure as
+        // "change nothing". Before the first scan nothing runs, and the project is left out instead.
+        const { held, entries } = yield* Config.view(config)
+        if (held && scanned) return yield* Effect.die(new Error("the changed project settings wait for an answer"))
+        scanned = true
         const operations = yield* scan(fs, location, global.home, entries)
         yield* watchConfiguredSources(entries, operations)
         return operations

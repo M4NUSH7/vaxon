@@ -1,0 +1,1 @@
+6. `createQueue({ now, leaseMs })` (default 30000): a taken job that is not acked or failed within the lease counts as a failed attempt with the reason `"lease expired"`, without any wait. `ack` or `fail` after that throws.

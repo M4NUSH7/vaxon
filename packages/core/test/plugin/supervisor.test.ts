@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import { existsSync } from "fs"
 import path from "path"
 import { Clock, Deferred, Duration, Effect, Layer, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -44,14 +45,19 @@ const greeter = (command: string, plugin: string = id) =>
   })
 
 // Every supervisor activation scans the config plugin operations once, so counting scans counts activations.
-const source: { activations: number; operations: ConfigPluginSource.Operation[] } = { activations: 0, operations: [] }
+// While `held` the files of the project changed after their yes, and the scan answers as the real one does then.
+const source: { activations: number; operations: ConfigPluginSource.Operation[]; held: boolean } = {
+  activations: 0,
+  operations: [],
+  held: false,
+}
 const sourceLayer = Layer.succeed(
   ConfigPluginSource.Service,
   ConfigPluginSource.Service.of({
     operations: () =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         source.activations++
-        return source.operations
+        return source.held ? Effect.die(new Error("held")) : Effect.succeed(source.operations)
       }),
     changes: () => Stream.never,
   }),
@@ -59,7 +65,15 @@ const sourceLayer = Layer.succeed(
 
 // Package checks report `available` after `delay`, and packages in `stays` don't follow updates; updates are recorded
 // instead of installed.
-const packages = { available: false, delay: Duration.zero, checks: 0, stays: [] as string[], updated: [] as string[] }
+// `installing` runs while a missing package installs, which then fails.
+const packages = {
+  available: false,
+  delay: Duration.zero,
+  checks: 0,
+  stays: [] as string[],
+  updated: [] as string[],
+  installing: Effect.void as Effect.Effect<void>,
+}
 
 const config: { layer: Layer.Layer<Config.Service> | undefined } = { layer: undefined }
 
@@ -85,12 +99,15 @@ const instances = Layer.effect(
           Npm.Service,
           Npm.Service.of({
             add: (pkg) =>
-              Effect.fail(
-                new Npm.InstallFailedError({
-                  add: [pkg],
-                  dir: "",
-                  cause: new Error(`Unexpected Npm.add(${pkg})`),
-                }),
+              Effect.andThen(
+                Effect.suspend(() => packages.installing),
+                Effect.fail(
+                  new Npm.InstallFailedError({
+                    add: [pkg],
+                    dir: "",
+                    cause: new Error(`Unexpected Npm.add(${pkg})`),
+                  }),
+                ),
               ),
             resolve: (name) => Effect.succeed({ directory: "", name }),
             check: () =>
@@ -308,6 +325,50 @@ describe("PluginSupervisor", () => {
     }),
   )
 
+  for (const held of [true, false])
+    it.live(`a local plugin that changes while a package installs ${held ? "stays as it was" : "loads"}`, () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        const file = path.join(directory.path, "local.ts")
+        const code = (version: string) => `import { writeFileSync } from "node:fs"
+writeFileSync(${JSON.stringify(directory.path)} + "/ran-${version}", "")
+export default { id: "local-${version}", setup() {} }
+`
+        yield* Effect.promise(() => Bun.write(file, code("first")))
+        let installed = false
+        packages.installing = Effect.promise(async () => {
+          await Bun.write(file, code("second"))
+          source.held = held
+          installed = true
+        })
+        // The package comes first, so the local plugin would load after the installation.
+        source.operations = [
+          { type: "add", target: "missing-plugin", options: {} },
+          { type: "add", target: file, options: {} },
+        ]
+        const locations = yield* LocationServiceMap.Service
+        const ids = yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          return (yield* plugins.list()).flatMap((plugin) => (plugin.state.status === "active" ? [plugin.id] : []))
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+          Effect.ensuring(
+            Effect.sync(() => {
+              source.operations = []
+              source.held = false
+              packages.installing = Effect.void
+            }),
+          ),
+        )
+        expect(installed).toBe(true)
+        expect(existsSync(path.join(directory.path, "ran-first"))).toBe(true)
+        expect(existsSync(path.join(directory.path, "ran-second"))).toBe(!held)
+        expect(ids).toContain(Plugin.ID.make(held ? "local-first" : "local-second"))
+      }),
+    )
+
   it.effect("reloads for a trigger published while the initial generation is activating", () =>
     Effect.gen(function* () {
       source.activations = 0
@@ -428,9 +489,7 @@ describe("PluginSupervisor", () => {
 
       expect(source.activations).toBe(2)
 
-      yield* sdk
-        .register(greeter("greet-cross-location", "cross-location"))
-        .pipe(Effect.provide(locations.get(refA)))
+      yield* sdk.register(greeter("greet-cross-location", "cross-location")).pipe(Effect.provide(locations.get(refA)))
 
       yield* advance(() => source.activations === 4)
 

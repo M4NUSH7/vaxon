@@ -1,0 +1,1 @@
+4. `balance(account, { at })` returns cents on the account's normal side: debits are positive for `asset` and `expense`, credits are positive for the others. `at` (optional) includes entries up to and including that date.

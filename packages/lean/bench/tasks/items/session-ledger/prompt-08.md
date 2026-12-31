@@ -1,0 +1,1 @@
+8. `report.js`: `trialBalance(ledger, { at })` returns `{ rows, debit, credit }`; a row is `{ account, debit, credit }` as texts, the unused side `""`, accounts sorted by name, accounts with balance zero left out.

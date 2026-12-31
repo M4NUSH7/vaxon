@@ -18,7 +18,18 @@ Connect a model provider with `bun run dev -- auth login`, or set the API key va
 
 ## Open only projects you trust
 
-A project can bring its own settings, plugins and agent files, and Vaxon loads them without asking. Plugins run inside Vaxon and can read every API key and variable it was started with. Settings can start programs, such as formatters and MCP servers, and pass keys to them. They can also change the address of a model provider, so that your key and your messages go somewhere else, and allow what your own rules ask about. Look at a project's `vaxon.json`, `vaxon.jsonc` and `.vaxon` folder before you open it. Asking first is planned and not built yet.
+A project can bring its own settings, plugins and agent files. Plugins run inside Vaxon and can read every API key and variable it was started with. Settings can start programs, such as formatters and MCP servers, and pass keys to them. They can also change the address of a model provider, so that your key and your messages go somewhere else, and allow what your own rules ask about.
+
+So Vaxon loads a project's `vaxon.json`, `vaxon.jsonc` and `.vaxon` folders, with the plugins and themes for the interface and also those in the folders above it, only after you say yes. The project opens without them, and a dialog names the files and what they would start. Your yes is for exactly these files: when one of them changes, Vaxon asks again and keeps to the settings you allowed until then. Your own settings are never asked about. `vaxon run`, `vaxon serve`, `vaxon mini` and `vaxon acp` have no dialog: they leave the settings out and say so in one line. Open the folder with `vaxon` once to answer.
+
+What this does not cover:
+
+- Installed packages (`node_modules` in `.vaxon`), and code that a project's plugins import from elsewhere, are not checked for changes.
+- `AGENTS.md` files, and skills in `.claude` and `.agents`, are read as before.
+- When a project's `instructions` hold an absolute pattern for files outside the project, the question shows no list of these files, and a change in them asks nothing.
+- The answers are in `trust.json` in Vaxon's data folder. The agent's edit tools cannot write it, but a shell command or any other program under your account can.
+
+`"lean": { "trust": { "enabled": false } }` in your own settings switches the question off; a project cannot do that.
 
 ## What it does
 

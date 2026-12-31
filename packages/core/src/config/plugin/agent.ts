@@ -54,9 +54,9 @@ export const Plugin = define({
     })
     // [lean] agents written as .jsonc, while their switch is on
     const leanAgents = yield* ConfigLeanAgents.make(fs, agentSources.directories)
-    const load = Effect.fn("ConfigAgentPlugin.load")(function* () {
+    const load = Effect.fn("ConfigAgentPlugin.load")(function* (entries: readonly Entry[]) {
       const lean = yield* leanAgents()
-      const documents = yield* Effect.forEach(yield* config.entries(), (entry) =>
+      const documents = yield* Effect.forEach(entries, (entry) =>
         loadEntry(entry).pipe(Effect.flatMap((documents) => lean.add(entry, documents))),
       ).pipe(Effect.map((documents) => documents.flat()))
       yield* lean.finish

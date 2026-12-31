@@ -124,8 +124,9 @@ export function start(initial: Script = []): Provider {
 function kindOf(body: Body): Request["kind"] {
   const messages = body.messages ?? []
   if (textOf(messages[0]?.content).startsWith("You name conversations")) return "title"
-  if (messages.some((message) => textOf(message.content).startsWith("You MUST summarize the conversation")))
-    return "summary"
+  // A summary after an earlier one is asked for in other words.
+  const asks = ["You MUST summarize the conversation", "Update the existing checkpoint"]
+  if (messages.some((message) => asks.some((ask) => textOf(message.content).startsWith(ask)))) return "summary"
   return "work"
 }
 

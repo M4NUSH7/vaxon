@@ -7,8 +7,12 @@ import { define } from "@vaxon/plugin/effect/plugin"
 import { FileDiff } from "@vaxon/schema/file-diff"
 import { FileStatus, Info, Mode } from "@vaxon/schema/vcs"
 import { FSUtil } from "@vaxon/util/fs-util"
+import { Global } from "@vaxon/util/global"
 import { AppProcess } from "@vaxon/util/process"
+import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
+import { Lean } from "../../lean.js"
+import { LeanGit } from "../../lean-git.js"
 import { Location } from "../../location.js"
 import type { Adapter, DiffOptions } from "../../vcs.js"
 import { DiffError } from "../../vcs.js"
@@ -34,7 +38,13 @@ export const Plugin = define({
 
     const processes = yield* AppProcess.Service
     const fs = yield* FSUtil.Service
-    const adapter = make(processes, fs, {
+    // [lean] before the yes the settings of the repository load no code
+    const context = yield* Effect.context<FSUtil.Service | Global.Service>()
+    const waiting = LeanGit.waiting(yield* Lean.Service, (yield* Config.Service).trust, location.project)
+    const variables = Effect.map(waiting, (held) => ({ HGPLAIN: "1", ...(held && LeanGit.SKIP_HGRC) })).pipe(
+      Effect.provide(context),
+    )
+    const adapter = make(processes, fs, variables, {
       directory: location.directory,
       worktree: location.project.directory,
     })
@@ -48,7 +58,8 @@ export const Plugin = define({
             const result = yield* processes.run(
               ChildProcess.make("hg", ["init"], {
                 cwd: input.worktree,
-                env: { HGPLAIN: "1" },
+                // [lean] without the keys of model providers
+                env: yield* LeanGit.environment(input.worktree, yield* variables),
                 extendEnv: true,
                 stdin: "ignore",
               }),
@@ -72,9 +83,10 @@ export const Plugin = define({
 function make(
   proc: AppProcess.Interface,
   fs: FSUtil.Interface,
+  variables: Effect.Effect<Record<string, string>>,
   input: { directory: string; worktree: string },
 ): Adapter {
-  const hg = makeHg(proc, input.worktree)
+  const hg = makeHg(proc, variables, input.worktree)
   // All commands run from the worktree root (hg prints root-relative paths);
   // this pathspec scopes them to the requested directory.
   const scope = path.relative(input.worktree, input.directory) || "."
@@ -166,13 +178,14 @@ const kind = (code: string): Kind => {
   return "modified"
 }
 
-function makeHg(proc: AppProcess.Interface, worktree: string) {
+function makeHg(proc: AppProcess.Interface, variables: Effect.Effect<Record<string, string>>, worktree: string) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts?: { maxOutputBytes?: number }) {
       const result = yield* proc.run(
         ChildProcess.make("hg", args, {
           cwd: worktree,
-          env: { HGPLAIN: "1" },
+          // [lean] without the keys of model providers
+          env: yield* LeanGit.environment(worktree, yield* variables),
           extendEnv: true,
           stdin: "ignore",
         }),

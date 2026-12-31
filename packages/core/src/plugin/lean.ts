@@ -6,7 +6,9 @@ import { define } from "@vaxon/plugin/effect/plugin"
 import { Effect } from "effect"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
+import { LeanGit } from "../lean-git.js"
 import { Lean } from "../lean.js"
+import { Location } from "../location.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
 import { toolFailure } from "../tool/runtime.js"
 import { UsageLimits } from "../usage-limits.js"
@@ -16,6 +18,8 @@ const stage = (id: string, name: "first" | "last") =>
     id,
     effect: Effect.fn(function* (ctx) {
       const lean = yield* Lean.Service
+      // Before the features start, so that git waits for the key removal instead of running with the keys.
+      if (name === "first") yield* LeanGit.add(lean, (yield* Location.Service).project)
       yield* lean.run(name, ctx, yield* host())
     }),
   })
@@ -48,30 +52,51 @@ export const host = Effect.fnUntraced(function* () {
         Effect.gen(function* () {
           const target = yield* fileWrite.target(path, context)
           const current = yield* FileMutation.readEditableText(target.environment.files, target.absolute)
-          return { path, target, before: current.text }
+          const realpath = target.environment.files.realpath
+          const real = realpath ? yield* realpath(target.absolute) : target.absolute
+          const key = `${target.environment.id}:${process.platform === "win32" ? real.toLowerCase() : real}`
+          return { path, target, before: current.text, key }
         }).pipe(Effect.mapError(toolFailure(`Unable to read ${path}`))),
       )
-      const texts = yield* apply(new Map(files.map((file) => [file.path, file.before])))
+      const seen = new Map<string, string>()
+      for (const file of files) {
+        const first = seen.get(file.key)
+        if (first !== undefined)
+          return yield* new ToolFailure({
+            message: `Name each file in one way only: ${first} and ${file.path} are the same file`,
+          })
+        seen.set(file.key, file.path)
+      }
+      // Every opened file, changed or not: what the answer says about its text needs the permission to edit it.
+      const authorize = (preview?: Parameters<typeof fileWrite.authorize>[2]) =>
+        fileWrite
+          .authorize(
+            files.map((file) => file.target),
+            context,
+            preview,
+          )
+          .pipe(Effect.mapError(toolFailure("The change was not approved")))
+      const texts = yield* apply(new Map(files.map((file) => [file.path, file.before]))).pipe(
+        Effect.tapError(() => authorize()),
+      )
       const unknown = [...texts.keys()].find((path) => !files.some((file) => file.path === path))
       if (unknown !== undefined) return yield* new ToolFailure({ message: `${unknown} was not opened for this change` })
       const changed = files.flatMap((file) => {
         const after = texts.get(file.path)
         return after === undefined || after === file.before ? [] : [{ ...file, after }]
       })
-      if (!changed.length) return []
+      if (!changed.length) {
+        yield* authorize()
+        return []
+      }
       const diffs = changed.map((file) => fileDiff(file.target.resource, file.before, file.after))
-      yield* fileWrite
-        .authorize(
-          changed.map((file) => file.target),
-          context,
-          {
-            filepath: changed.map((file) => file.target.resource).join(", "),
-            diff: diffs.map((diff) => diff.patch).join("\n"),
-            files: diffs,
-          },
-        )
-        .pipe(Effect.mapError(toolFailure("The change was not approved")))
+      yield* authorize({
+        filepath: changed.map((file) => file.target.resource).join(", "),
+        diff: diffs.map((diff) => diff.patch).join("\n"),
+        files: diffs,
+      })
       const done: typeof changed = []
+      const failed: string[] = []
       return yield* Effect.forEach(changed, (file) =>
         Effect.gen(function* () {
           done.push(file)
@@ -84,13 +109,27 @@ export const host = Effect.fnUntraced(function* () {
         Effect.onError(() =>
           Effect.forEach(
             done,
-            (file) => mutation.writeTextPreservingBom({ target: file.target, content: file.before }),
+            (file) =>
+              mutation.writeTextPreservingBom({ target: file.target, content: file.before }).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.sync(() => void failed.push(file.path)).pipe(
+                    Effect.andThen(Effect.logError("failed to restore files", { cause })),
+                  ),
+                ),
+              ),
             {
               discard: true,
             },
-          ).pipe(Effect.catchCause((cause) => Effect.logError("failed to restore files", { cause }))),
+          ),
         ),
-        Effect.mapError(toolFailure("Unable to write the change; no file was changed")),
+        Effect.mapError((error) => {
+          if (failed.length)
+            return new ToolFailure({
+              message: `Unable to write the change; these files could not be restored: ${failed.join(", ")}`,
+              error,
+            })
+          return toolFailure("Unable to write the change; no file was changed")(error)
+        }),
       )
     }).pipe(
       mutation.withLock(paths),

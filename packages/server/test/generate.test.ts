@@ -239,6 +239,57 @@ it.live("rejects unknown image, decision and transcription models and duplicate 
   }),
 )
 
+for (const [name, lean, refused] of [
+  ["the router on", { router: { mode: "fixed" } }, true],
+  ["the limits on", { limits: { enabled: true } }, true],
+  ["both off", {}, false],
+] as const)
+  it.live(`with ${name} the model's own fetch ${refused ? "may not" : "may"} call the generate routes`, () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("vaxon-generate-own-")))
+      const global = path.join(tmp.path, "global")
+      const project = path.join(tmp.path, "project")
+      yield* Effect.promise(() => Promise.all([fs.mkdir(global), fs.mkdir(project)]))
+      yield* Effect.promise(() => fs.writeFile(path.join(global, "vaxon.json"), JSON.stringify({ lean })))
+      const handler = yield* ServerFetch.make({
+        database: { path: ":memory:" },
+        config: { directory: global },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const post = (route: string, body: unknown, headers: Record<string, string> = {}) =>
+        Effect.promise(async () => {
+          const response = await handler(
+            new Request(`http://vaxon.local${route}`, {
+              method: "POST",
+              headers: { "content-type": "application/json", ...headers },
+              body: JSON.stringify(body),
+            }),
+          )
+          return { status: response.status, body: (await response.json()) as any }
+        })
+      const session = (yield* post("/api/session", { location: { directory: project } })).body.data.id as string
+      const own = { "x-vaxon-code-mode-session": session }
+      const model = { providerID: "nowhere", id: "nothing" }
+      const question = { type: "predicate", name: "refund", instructions: "Is this a refund request?" }
+      for (const [route, body] of [
+        ["", { model, prompt: "hello" }],
+        ["/text", { model, prompt: "hello" }],
+        ["/image", { model, prompt: "a red square" }],
+        ["/speech", { model, text: "Hello" }],
+        ["/video", { model, prompt: "a red square" }],
+        ["/decisions", { model, input: [], questions: [question] }],
+        ["/transcription", { model, audio: { data: "UklGRg==", mime: "audio/wav" }, language: "en" }],
+      ] as const) {
+        const person = yield* post(`/api/experimental/generate${route}`, body)
+        expect(person.body._tag, route).toBe("ModelNotFoundError")
+        const answer = yield* post(`/api/experimental/generate${route}`, body, own)
+        expect(answer.body._tag, route).toBe(refused ? "InvalidRequestError" : "ModelNotFoundError")
+        if (refused) expect(answer.body.message).toContain("lean.router or lean.limits is on")
+      }
+    }),
+  )
+
 function request(handler: (request: Request) => Promise<Response>, url: URL) {
   return Effect.promise(() =>
     handler(
