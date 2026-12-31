@@ -13,6 +13,8 @@ export type Skips = Record<string, number | { tests: number; skipped: string[] }
 // Packages whose files are independent enough to be cut into several processes, with the largest number of them.
 // [lean] in one process the tests of lean pass the stop of test-all.ts
 const SPLIT: Record<string, number> = { core: 6, lean: 6, ai: 3, server: 2 }
+// [lean] each starts git many times at once; side by side on a small machine both pass their time limits, so one process runs them in turn
+const TOGETHER: Record<string, string[]> = { core: ["test/snapshot.test.ts", "test/vcs.test.ts"] }
 // Packages whose own script starts this many workers.
 const WORKERS: Record<string, number> = { cli: 2, tui: 2 }
 // The same names that `bun test` recognises.
@@ -88,10 +90,16 @@ function balance<T>(items: { item: T; cost: number }[], count: number) {
   return bins.map((bin) => bin.items)
 }
 
+/** The files one by one, with those of TOGETHER as one group that is never divided. */
+function groups(name: string, files: string[]) {
+  const joined = files.filter((file) => TOGETHER[name]?.includes(file))
+  return [...(joined.length ? [joined] : []), ...files.filter((file) => !joined.includes(file)).map((file) => [file])]
+}
+
 /** The files of shard `index` (from 1) of `count`; a package that cannot be split goes to one shard as a whole. */
 export function shard(packages: Package[], cost: Cost, index: number, count: number): Package[] {
   const units = packages.flatMap((item) => {
-    const files = item.name in SPLIT ? item.files.map((file) => [file]) : [item.files]
+    const files = item.name in SPLIT ? groups(item.name, item.files) : [item.files]
     return files.map((group) => ({
       item: { name: item.name, files: group },
       cost: sum(group.map((file) => cost(item.name, file))) / (WORKERS[item.name] ?? 1),
@@ -116,10 +124,13 @@ export function plan(all: Package[], mine: Package[], cost: Cost, replays: (name
       const live = item.files.filter((file) => !replays(item.name, file))
       return [live, item.files.filter((file) => replays(item.name, file))].flatMap((files, group) => {
         const share = Math.ceil((SPLIT[item.name] ?? 1) * (total(files) / (total(whole) || 1)))
+        const units = groups(item.name, files)
         const parts = balance(
-          files.map((file) => ({ item: file, cost: cost(item.name, file) })),
-          Math.max(1, Math.min(share, files.length)),
-        ).filter((bin) => bin.length)
+          units.map((unit) => ({ item: unit, cost: total(unit) })),
+          Math.max(1, Math.min(share, units.length)),
+        )
+          .map((bin) => bin.flat())
+          .filter((bin) => bin.length)
         const label = group && live.length ? `${item.name}-replay` : item.name
         return parts.map((bin, index) => part(parts.length > 1 ? `${label}-${index + 1}` : label, bin, group === 1))
       })
