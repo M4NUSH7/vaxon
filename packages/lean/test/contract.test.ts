@@ -31,6 +31,14 @@ describe("features", () => {
     expect(new Set(LeanFeatures.ALL.map((feature) => feature.folder)).size).toBe(LeanFeatures.ALL.length)
   })
 
+  test("a question starts before the router decides and its hint is added after", () => {
+    const place = (folder: string) => LeanFeatures.ALL.findIndex((feature) => feature.folder === folder)
+    expect(place("ask")).toBeGreaterThan(-1)
+    expect(place("ask")).toBeLessThan(place("router/attach"))
+    expect(place("router/attach")).toBeLessThan(place("ask/after"))
+    for (const folder of ["ask", "ask/after"]) expect(LeanFeatures.ALL[place(folder)]!.switch).toBe("ask")
+  })
+
   test("one that is off is not registered, and its service goes when it is switched off", () =>
     Effect.gen(function* () {
       const value = yield* Ref.make<unknown>({})
@@ -313,6 +321,25 @@ describe("log lines", () => {
     expect(Option.getOrUndefined(LeanLines.decode(line))).toMatchObject({ kind: "tool", exit: 0 })
     expect(Option.isNone(LeanLines.decode(line.slice(0, -5)))).toBe(true)
     expect(Option.isNone(LeanLines.decode(JSON.stringify({ ...common, kind: "other" })))).toBe(true)
+  })
+
+  test("a decision about a question names its point", () => {
+    const decision = {
+      ...common,
+      kind: "decision",
+      question: "q",
+      questionSet: "s",
+      inputHash: "h",
+      options: [],
+      attempts: [],
+      answeredBy: "m",
+      source: "decision",
+      rule: "r",
+      chosen: "none",
+      outcome: { verdict: "open" },
+    }
+    const known = (point: string) => Option.isSome(LeanLines.decode(JSON.stringify({ ...decision, point })))
+    expect(["route", "ask_route", "ask_read", "ask"].map(known)).toEqual([true, true, true, false])
   })
 
   test("the list of kinds holds every kind once", () => {

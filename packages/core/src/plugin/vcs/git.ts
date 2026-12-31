@@ -9,8 +9,13 @@ import { Effect } from "effect"
 import { ChildProcess } from "effect/process"
 import { FileDiff } from "@vaxon/schema/file-diff"
 import { Base, BranchList, FileStatus, Info, Mode } from "@vaxon/schema/vcs"
+import { FSUtil } from "@vaxon/util/fs-util"
+import { Global } from "@vaxon/util/global"
 import { AppProcess } from "@vaxon/util/process"
+import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
+import { Lean } from "../../lean.js"
+import { LeanGit } from "../../lean-git.js"
 import { Location } from "../../location.js"
 import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
 import { DiffError } from "../../vcs.js"
@@ -35,7 +40,16 @@ export const Plugin = define({
     if (location.vcs && location.vcs.type !== "git") return
 
     const processes = yield* AppProcess.Service
-    const adapter = make(processes, {
+    // [lean] before the yes git starts no program that the repository names
+    const context = yield* Effect.context<FSUtil.Service | Global.Service>()
+    const waiting = LeanGit.waiting(yield* Lean.Service, (yield* Config.Service).trust, location.project).pipe(
+      Effect.provide(context),
+    )
+    const closed = Effect.map(
+      waiting,
+      (held) => held && [location.directory, location.project.directory].some(LeanGit.startsPrograms),
+    )
+    const adapter = make(processes, waiting, {
       directory: location.directory,
       worktree: location.project.directory,
     })
@@ -46,17 +60,28 @@ export const Plugin = define({
         name: "Git",
         init: (input) =>
           Effect.gen(function* () {
+            // [lean] without the keys of model providers
+            const env = yield* LeanGit.environment(input.worktree)
             const result = yield* processes.run(
-              ChildProcess.make(gitExecutable(), ["init"], { cwd: input.worktree, stdin: "ignore" }),
+              ChildProcess.make(gitExecutable(), ["init"], {
+                cwd: input.worktree,
+                stdin: "ignore",
+                ...(env && { env, extendEnv: true }),
+              }),
             )
             if (result.exitCode !== 0) return yield* Effect.fail(new Error("Git initialization failed"))
           }),
         info: () => adapter.info(),
         base: () => adapter.base(),
         branches: (input) => adapter.branches({ search: input.search, limit: input.limit }),
-        status: () => adapter.status(),
+        // [lean] see closed
+        status: () => Effect.flatMap(closed, (none) => (none ? Effect.succeed([]) : adapter.status())),
         diff: (input) =>
-          adapter.diff(input.mode, { context: input.context, base: input.base, untracked: input.untracked }),
+          Effect.flatMap(closed, (none) =>
+            none
+              ? Effect.succeed([])
+              : adapter.diff(input.mode, { context: input.context, base: input.base, untracked: input.untracked }),
+          ),
       })
     })
   }),
@@ -67,10 +92,14 @@ export const Plugin = define({
  * batched through one `git diff` invocation where possible and capped by
  * per-file and total byte budgets, falling back to empty patches when capped.
  */
-function make(proc: AppProcess.Interface, input: { directory: string; worktree: string }) {
+function make(
+  proc: AppProcess.Interface,
+  waiting: Effect.Effect<boolean>,
+  input: { directory: string; worktree: string },
+) {
   // Listing commands scope pathspecs to the requested directory; per-file
   // commands run from the worktree root because git lists root-relative paths.
-  const ctx: Ctx = { proc, git: makeGit(proc), directory: input.directory, worktree: input.worktree }
+  const ctx: Ctx = { proc, waiting, git: makeGit(proc, waiting), directory: input.directory, worktree: input.worktree }
 
   return {
     info: Effect.fn("VcsGit.info")(function* () {
@@ -161,6 +190,7 @@ interface PatchOptions extends GitDiffOptions {
 
 interface Ctx {
   readonly proc: AppProcess.Interface
+  readonly waiting: Effect.Effect<boolean>
   readonly git: GitOps
   readonly directory: string
   readonly worktree: string
@@ -205,13 +235,21 @@ const count = (value: string) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
+function makeGit(proc: AppProcess.Interface, waiting: Effect.Effect<boolean>, env?: Record<string, string>) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts: { cwd: string; maxOutputBytes?: number }) {
+      // [lean] before the yes git does not look into submodules, whose own settings can name programs too
+      const held = yield* waiting
+      const looks = args[0] === "status" || args[0] === "diff"
+      const shut = held && looks ? [args[0]!, "--ignore-submodules=all", ...args.slice(1)] : args
+      // [lean] nor does it run a hook, or fetch a missing object with a program that the settings name
+      const flags = held ? [...cfg, ...LeanGit.BARRIER.flags] : cfg
+      const own = held ? { ...env, ...LeanGit.BARRIER.env } : env
       const result = yield* proc.run(
-        ChildProcess.make(gitExecutable(), [...cfg, ...args], {
+        ChildProcess.make(gitExecutable(), [...flags, ...shut], {
           cwd: opts.cwd,
-          env,
+          // [lean] without the keys of model providers
+          env: yield* LeanGit.environment(opts.cwd, own),
           extendEnv: true,
           stdin: "ignore",
         }),
@@ -566,7 +604,7 @@ const untrackedBatch = Effect.fnUntraced(function* (
     }),
     (base) =>
       Effect.gen(function* () {
-        const git = makeGit(ctx.proc, { GIT_INDEX_FILE: `${base}.index` })
+        const git = makeGit(ctx.proc, ctx.waiting, { GIT_INDEX_FILE: `${base}.index` })
         yield* git.intentToAdd(ctx.worktree, `${base}.list`)
         const [stats, patch] = yield* Effect.all(
           [

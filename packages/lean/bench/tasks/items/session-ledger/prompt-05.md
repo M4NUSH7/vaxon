@@ -1,0 +1,1 @@
+5. `reverse(number, date)` posts the opposite entry, with the text `Reversal of #<number>`, and returns its number. An entry can be reversed once, and a reversal cannot be reversed. The date may not be before the original's.

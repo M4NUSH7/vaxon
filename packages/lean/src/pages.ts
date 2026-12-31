@@ -28,16 +28,18 @@ export interface Page {
 }
 
 // One process serves the page for every project it has open.
-const open = new Map<string, Lean>()
+const open = new Map<string, readonly Lean[]>()
 
-/** Projects whose page is switched on, by directory. */
-export const projects = (): ReadonlyMap<string, Lean> => open
+/** Projects whose page is switched on, by directory; each open folder of a project is one entry, the oldest first. */
+export const projects = (): ReadonlyMap<string, readonly Lean[]> => open
 
 export const add = (directory: string, lean: Lean) =>
   Effect.acquireRelease(
-    Effect.sync(() => void open.set(directory, lean)),
+    Effect.sync(() => void open.set(directory, [...(open.get(directory) ?? []), lean])),
     () =>
       Effect.sync(() => {
-        if (open.get(directory) === lean) open.delete(directory)
+        const rest = (open.get(directory) ?? []).filter((item) => item !== lean)
+        if (rest.length) open.set(directory, rest)
+        else open.delete(directory)
       }),
   )

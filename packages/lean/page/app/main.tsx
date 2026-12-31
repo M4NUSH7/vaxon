@@ -1,4 +1,12 @@
 import { createRoot } from "react-dom/client"
+import App from "./App"
+import { StoreProvider } from "./store"
+import "./globals.css"
 
 const root = document.getElementById("root")
-if (root) createRoot(root).render(<h1>Observability</h1>)
+if (root)
+  createRoot(root).render(
+    <StoreProvider>
+      <App />
+    </StoreProvider>,
+  )

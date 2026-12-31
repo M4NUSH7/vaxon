@@ -1,0 +1,1 @@
+3. `post({ date, text, lines })`, `lines` being `{ account, amount }` with the amount as text; positive is a debit, negative a credit. It needs at least two lines, known accounts, no zero amount, and a sum of zero. `date` is `YYYY-MM-DD` and must exist in the calendar. A refused entry changes nothing. It returns the entry number, counting from 1.

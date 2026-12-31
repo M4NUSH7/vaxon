@@ -20,6 +20,7 @@ import { AbsolutePath } from "./schema.js"
 import { ConfigVariable } from "./config/variable.js"
 import { ConfigNormalize } from "./config/normalize.js"
 import { ConfigDiscovery } from "./config/discovery.js"
+import { ConfigTrust } from "./config/trust.js"
 import { ConfigWatch } from "./config/watch.js"
 import { ConfigIntegration } from "./config/integration.js"
 import { ManagedPolicy } from "./managed-policy.js"
@@ -28,6 +29,8 @@ import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@vaxon/util/process"
 import { ChildProcess } from "effect/process"
 import { ConfigHost } from "#config-host"
+import { LeanSettings } from "@vaxon/lean/settings"
+import { LeanTrust } from "@vaxon/lean/trust/index"
 
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
@@ -76,12 +79,33 @@ export interface Interface {
   ) => Effect.Effect<IntegrationResult>
   // [lean] a setting that was just written counts at once, without waiting for the file watcher
   readonly reload?: () => Effect.Effect<void>
-  // [lean] the entries with an empty document for each file that is there but unusable, and the paths of those
-  readonly files?: () => Effect.Effect<{ readonly entries: readonly Entry[]; readonly broken: ReadonlySet<string> }>
+  // [lean] the entries with an empty document for each source that is there but unusable, and the paths or names of those
+  readonly files?: () => Effect.Effect<{
+    readonly entries: readonly Entry[]
+    readonly broken: ReadonlySet<string>
+    /** What a source without a file is called; it comes from the user or an organization. */
+    readonly names?: Pick<ReadonlyMap<Entry, string>, "get">
+  }>
+  // [lean] a project's settings wait for a yes; missing where nothing asks
+  readonly trust?: {
+    readonly question: Effect.Effect<LeanTrust.Question | undefined>
+    readonly allow: (hash: string) => Effect.Effect<boolean>
+    /** Runs a write of the tool's own dialogs to a settings file; an earlier yes then covers the new text. */
+    readonly keep: <E, R>(file: string, text: string, write: Effect.Effect<void, E, R>) => Effect.Effect<void, E, R>
+    /**
+     * For whoever reads files below the settings folders, right before it does. `held`: approved settings are in force
+     * and their files have changed since, so keep what is loaded; the entries are those without the project.
+     */
+    readonly view: Effect.Effect<{ readonly held: boolean; readonly entries: Entry[] }>
+  }
 }
 
-// [lean] what one load read, and which files were there but could not be used
-type References = Set<string> & { readonly broken: Set<string> }
+// [lean] see Interface.trust
+export const view = (config: Interface) =>
+  config.trust?.view ?? Effect.map(config.entries(), (entries) => ({ held: false, entries }))
+
+// [lean] what one load read, and which sources were there but could not be used
+type References = Set<string> & { readonly broken: Set<string>; readonly texts?: Map<string, string> }
 
 export const Options = Schema.Struct({
   project: Schema.optional(Schema.Boolean),
@@ -164,11 +188,13 @@ export const layer = (options?: Options) =>
       const processes = yield* AppProcess.Service
       const app = yield* App.Service
       const overrides = yield* FlagResolve.Overrides
+      const gate = yield* LeanTrust.Current // [lean]
+      const trust = gate && options?.project !== false ? yield* ConfigTrust.make() : undefined // [lean]
       const integrations = new Map<string, ConfigIntegration.Document>()
       // Integrations set their documents from outside this layer, so their reloads run with its services.
       const context = yield* Effect.context<FSUtil.Service | Global.Service | Location.Service>()
       const reloadLock = Semaphore.makeUnsafe(1)
-      const updateLock = Semaphore.makeUnsafe(1)
+      const updateLock = LeanSettings.writing(globalService.config) // [lean] shared with the settings of the features
       const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
@@ -215,7 +241,30 @@ export const layer = (options?: Options) =>
         return new Document({ type: "document", ...(path ? { path } : {}), info })
       })
 
-      const loadFile = Effect.fnUntraced(function* (filepath: string, references: References) {
+      // [lean] names of the sources without a file
+      const names = new WeakMap<Entry, string>()
+      const named = <Item extends Entry>(entry: Item, name: string | undefined) => {
+        if (name !== undefined) names.set(entry, name)
+        return entry
+      }
+      const unusableSource = (name: string, references: References, path?: AbsolutePath) => {
+        references.broken.add(name)
+        return named(new Document({ type: "document", ...(path ? { path } : {}), info: new Info({}) }), name)
+      }
+      // [lean] an unusable source must not look like a missing one; an empty one sets nothing, as in stock
+      const loadVirtual = Effect.fnUntraced(function* (
+        input: Extract<Parameters<typeof ConfigVariable.substitute>[0], { type: "virtual" }> & {
+          readonly references: References
+        },
+        options: { readonly path?: AbsolutePath; readonly name?: string } = {},
+      ) {
+        const name = options.name ?? input.source
+        const document = yield* loadDocument(input, options.path)
+        if (document) return named(document, name)
+        return input.text.trim() ? unusableSource(name, input.references, options.path) : undefined
+      })
+
+      const loadFile = Effect.fnUntraced(function* (filepath: string, references: References, checked = false) {
         const text = yield* fs.readFileStringSafe(filepath)
         // [lean] an unusable file must not look like a missing one; an empty file sets nothing, as in stock
         const unusable = () => {
@@ -225,14 +274,16 @@ export const layer = (options?: Options) =>
         if (text === undefined)
           return Option.isSome(yield* fs.stat(filepath).pipe(Effect.option)) ? unusable() : undefined
         references.add(filepath)
+        references.texts?.set(filepath, text) // [lean] exactly this text gets the yes
         const document = yield* loadDocument(
-          { type: "path", path: filepath, text, references },
+          // [lean] a project's file is read before the question, so it reaches no network path
+          { type: "path", path: filepath, text, references, refuse: checked ? trust?.refuses : undefined },
           AbsolutePath.make(filepath),
         )
         return document ?? (text.trim() ? unusable() : undefined)
       })
 
-      const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
+      const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: References) {
         const auth = entry.manifest.auth
         const credential = (yield* credentials.list(entry.integrationID)).at(-1)
         const variables = auth && credential?.value.type === "key" ? { [auth.env]: credential.value.key } : undefined
@@ -248,29 +299,35 @@ export const layer = (options?: Options) =>
               ),
             ),
           )
-        return yield* Effect.forEach(configs, (config) =>
-          loadDocument({
-            type: "virtual",
-            source: entry.origin,
-            dir: entry.origin,
-            text: JSON.stringify(config),
-            env: variables,
-            references,
-          }).pipe(
+        return yield* Effect.forEach(configs, (config, index) =>
+          loadVirtual(
+            {
+              type: "virtual",
+              source: entry.origin,
+              dir: entry.origin,
+              text: JSON.stringify(config),
+              env: variables,
+              references,
+            },
+            { name: index ? `${entry.origin} (${index + 1})` : entry.origin }, // [lean] one name for each document
+          ).pipe(
             Effect.map((document) =>
               document
-                ? new ConfigIntegration.WellKnownDocument({
-                    type: "document",
-                    info: document.info,
-                    integrationID: entry.integrationID,
-                  })
+                ? named(
+                    new ConfigIntegration.WellKnownDocument({
+                      type: "document",
+                      info: document.info,
+                      integrationID: entry.integrationID,
+                    }),
+                    names.get(document),
+                  )
                 : undefined,
             ),
           ),
         ).pipe(Effect.map((documents) => documents.filter((document) => document !== undefined)))
       })
 
-      const loadWellknown = Effect.fn("Config.loadWellknown")(function* (references: Set<string>) {
+      const loadWellknown = Effect.fn("Config.loadWellknown")(function* (references: References) {
         const entries = yield* wellknown
           .entries()
           .pipe(
@@ -304,7 +361,7 @@ export const layer = (options?: Options) =>
 
       const loadPreferences = Effect.fn("Config.loadPreferences")(function* (
         plist: AbsolutePath,
-        references: Set<string>,
+        references: References,
       ) {
         const result = yield* processes
           .run(ChildProcess.make("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], { stdin: "ignore" }), {
@@ -313,10 +370,10 @@ export const layer = (options?: Options) =>
           .pipe(Effect.flatMap(AppProcess.requireSuccess), Effect.option)
         if (Option.isNone(result)) {
           yield* Effect.logWarning("failed to convert managed preferences", { source: plist })
-          return []
+          return [unusableSource(plist, references, plist)] // [lean]
         }
         references.add(plist)
-        const document = yield* loadDocument(
+        const document = yield* loadVirtual(
           {
             type: "virtual",
             source: plist,
@@ -324,22 +381,23 @@ export const layer = (options?: Options) =>
             text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
             references,
           },
-          plist,
+          { path: plist },
         )
         return document ? [document] : []
       })
 
-      const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
+      const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: References) {
         const value = yield* Effect.tryPromise({ try: () => ConfigHost.registryConfig(), catch: String }).pipe(
           Effect.catch((error) =>
             Effect.logWarning("failed to read managed registry config", {
               source: ConfigDiscovery.registryKey,
               error,
-            }).pipe(Effect.as(undefined)),
+            }).pipe(Effect.as(null)),
           ),
         )
+        if (value === null) return [unusableSource(ConfigDiscovery.registryKey, references)] // [lean]
         if (value === undefined) return []
-        const document = yield* loadDocument({
+        const document = yield* loadVirtual({
           type: "virtual",
           source: ConfigDiscovery.registryKey,
           dir: ConfigDiscovery.systemDirectory(),
@@ -349,22 +407,64 @@ export const layer = (options?: Options) =>
         return document ? [document] : []
       })
 
-      const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: References) {
+      const loadDirectory = Effect.fnUntraced(function* (
+        directory: AbsolutePath,
+        references: References,
+        checked = false,
+      ) {
         return [
           ...(yield* Effect.forEach(ConfigDiscovery.names, (file) =>
-            loadFile(path.join(directory, file), references),
+            loadFile(path.join(directory, file), references, checked),
           ).pipe(Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)))),
           new Directory({ type: "directory", path: directory }),
         ]
       })
 
+      // [lean] what is in force of a project's settings, and the question when the files say something else
+      interface Guard {
+        readonly enabled: boolean
+        /** The state that a yes was given to; undefined while nothing was checked. */
+        readonly hash?: string
+        readonly project: ConfigTrust.Project
+        readonly direct: readonly Document[]
+        readonly folders: readonly Entry[]
+        readonly broken: ReadonlySet<string>
+        /** The files on disk wait for an answer; without a question there are too many of them to check. */
+        readonly waiting?: { readonly question?: LeanTrust.Question }
+      }
+      let guard: Guard | undefined
+      const admit = Effect.fn("Config.admit")(function* (
+        trust: ConfigTrust.Trust,
+        enabled: boolean,
+        next: Pick<Guard, "project" | "direct" | "folders" | "broken">,
+      ): Effect.fn.Return<Guard> {
+        if (!enabled) return { ...next, enabled }
+        const snapshot = yield* trust.snapshot(next.project)
+        if (snapshot && (snapshot.digests.size === 0 || (yield* trust.approved(snapshot.hash))))
+          return { ...next, enabled, hash: snapshot.hash }
+        const none = { ...next, direct: [], folders: [], broken: new Set<string>() }
+        const kept = guard ?? none
+        const changed = kept.direct.length + kept.folders.length > 0
+        return {
+          ...kept,
+          enabled,
+          waiting: snapshot ? { question: trust.question(next.project, snapshot, changed) } : {},
+        }
+      })
+
       const load = Effect.fn("Config.load")(function* (sources: ConfigDiscovery.Sources) {
         const references: References = Object.assign(new Set<string>(), { broken: new Set<string>() })
-        const direct = yield* Effect.forEach(sources.direct, (filepath) => loadFile(filepath, references)).pipe(
-          Effect.orDie,
-          Effect.map((entries) => entries.filter((entry): entry is Document => entry !== undefined)),
+        // [lean] the files of the project are read on their own, and count only once they are admitted below
+        const roots = sources.project.flatMap((root) => (root.present ? [root.path] : []))
+        const foreign = new Set<string>(
+          trust
+            ? yield* Effect.filter([...sources.direct, ...roots], (item) => Effect.map(trust.own(item), (own) => !own))
+            : [],
         )
-
+        const local = Object.assign(new Set<string>(), { broken: new Set<string>(), texts: new Map<string, string>() })
+        const into = (item: string): References => (foreign.has(item) ? local : references)
+        const theirs = (entry: Entry) =>
+          entry.path !== undefined && (foreign.has(entry.path) || foreign.has(path.dirname(entry.path)))
         const explicit = sources.explicit
           ? yield* loadFile(sources.explicit, references).pipe(
               Effect.map((config) => (config ? [config] : [])),
@@ -373,7 +473,7 @@ export const layer = (options?: Options) =>
           : []
         const content =
           options?.content !== undefined
-            ? yield* loadDocument({
+            ? yield* loadVirtual({
                 type: "virtual",
                 source: "VAXON_CONFIG_CONTENT",
                 dir: location.directory,
@@ -409,7 +509,10 @@ export const layer = (options?: Options) =>
           .toReversed()
         const managedSettings = managed.map((entry) =>
           entry.type === "document"
-            ? new Document({ ...entry, info: new Info({ ...entry.info, policies: undefined }) })
+            ? named(
+                new Document({ ...entry, info: new Info({ ...entry.info, policies: undefined }) }),
+                names.get(entry), // [lean]
+              )
             : entry,
         )
         // Integration documents load right after managed policies: every remote, user, and project layer overrides
@@ -418,13 +521,52 @@ export const layer = (options?: Options) =>
         const globalSupplementary = sources.global
           ? yield* loadDirectory(sources.global, references).pipe(Effect.orDie)
           : []
-        const projectSupplementary = yield* Effect.forEach(
+        // [lean] the user's own files say whether those of the project are checked, so they are read first
+        const enabled = LeanTrust.enabled(
+          [...globalSupplementary, ...explicit, ...content, ...managedSettings].flatMap((entry) =>
+            entry.type === "document" ? [entry.info.lean] : [],
+          ),
+        )
+        const checked = (item: string) => enabled && foreign.has(item)
+        const allDirect = yield* Effect.forEach(sources.direct, (filepath) =>
+          loadFile(filepath, into(filepath), checked(filepath)),
+        ).pipe(
+          Effect.orDie,
+          Effect.map((entries) => entries.filter((entry): entry is Document => entry !== undefined)),
+        )
+        const allSupplementary = yield* Effect.forEach(
           sources.project.filter((root) => root.present),
-          (root) => loadDirectory(root.path, references),
+          (root) => loadDirectory(root.path, into(root.path), checked(root.path)),
         ).pipe(
           Effect.orDie,
           Effect.map((entries) => entries.flat()),
         )
+        // [lean] without a yes only the user's own files count, and what is in force already
+        const admitted = trust
+          ? yield* admit(trust, enabled, {
+              project: {
+                files: sources.direct.filter(
+                  (item) => foreign.has(item) && (local.texts.has(item) || local.broken.has(item)),
+                ),
+                roots: roots.filter((item) => foreign.has(item)),
+                documents: [...allDirect, ...allSupplementary].filter(
+                  (entry): entry is Document => entry.type === "document" && theirs(entry),
+                ),
+                references: new Set([...local].filter((item) => !local.texts.has(item))),
+                texts: local.texts,
+              },
+              direct: allDirect.filter(theirs),
+              folders: allSupplementary.filter(theirs),
+              broken: local.broken,
+            })
+          : undefined
+        const waiting = admitted?.waiting !== undefined
+        const direct = waiting ? [...allDirect.filter((entry) => !theirs(entry)), ...admitted.direct] : allDirect
+        const projectSupplementary = waiting
+          ? [...allSupplementary.filter((entry) => !theirs(entry)), ...admitted.folders]
+          : allSupplementary
+        for (const item of local) references.add(item)
+        for (const item of admitted?.broken ?? []) references.broken.add(item)
         const lockdown = ManagedPolicy.statements(managedPolicies)
         const integrated = yield* Effect.forEach(integrations.values(), (document) =>
           supplies(lockdown, document.integrationID, document.connection).pipe(
@@ -436,17 +578,23 @@ export const layer = (options?: Options) =>
             Effect.map((allowed) =>
               allowed
                 ? entry.documents
-                : entry.documents.map(
-                    (document) =>
-                      new ConfigIntegration.WellKnownDocument({
-                        ...document,
-                        info: new Info({ policies: document.info.policies }),
-                      }),
-                  ),
+                : entry.documents
+                    .filter((document) => !references.broken.has(names.get(document) ?? "")) // [lean] it has no policies
+                    .map(
+                      (document) =>
+                        new ConfigIntegration.WellKnownDocument({
+                          ...document,
+                          info: new Info({ policies: document.info.policies }),
+                        }),
+                    ),
             ),
           ),
         )
         const below = [
+          // [lean] first, so that no other policy can give the edit tools the file with the answers
+          ...(trust && admitted?.enabled
+            ? [new Document({ type: "document", info: new Info({ policies: trust.policies }) })]
+            : []),
           ...managedPolicies,
           ...integrated.map((result) => result.document),
           ...wellknownDocuments.flat(),
@@ -474,6 +622,7 @@ export const layer = (options?: Options) =>
           integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
           configs: documents,
           broken: references.broken,
+          guard: admitted, // [lean]
           sources: effective,
           targets,
           isInput: ConfigWatch.inputs(effective, references, targets),
@@ -481,7 +630,26 @@ export const layer = (options?: Options) =>
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, broken, isInput, sources, targets, integrationResults } = yield* load(initial)
+      const first = yield* load(initial)
+      let { configs, broken, isInput, sources, targets, integrationResults } = first
+      // [lean] says once for each state of the files that they were not loaded
+      const settle = Effect.fnUntraced(function* (next: Guard | undefined) {
+        const before = guard
+        guard = next
+        if (!gate || !next?.waiting || isDeepStrictEqual(before?.waiting, next.waiting)) return
+        const { question } = next.waiting
+        yield* Effect.logInfo("project settings wait for an answer", {
+          project: location.project.directory,
+          files: question?.files.length ?? "too many to check",
+        })
+        const changed = next.direct.length + next.folders.length > 0
+        gate.notice(LeanTrust.notice(question ?? { project: location.project.directory, changed }))
+      })
+      yield* settle(first.guard)
+      // [lean] any file of a settings folder counts, not only those that hold settings
+      const counts = (file: string) =>
+        isInput(file) ||
+        (guard?.enabled === true && sources.project.some((root) => root.present && FSUtil.contains(root.path, file)))
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
@@ -512,10 +680,10 @@ export const layer = (options?: Options) =>
               Stream.runForEach((update) =>
                 Effect.gen(function* () {
                   yield* PubSub.publish(updates, update)
-                  if (isInput(update.path)) return yield* requestReload
+                  if (counts(update.path)) return yield* requestReload // [lean] stock: isInput
                   // Native watches can report the canonical path even after the root was deleted.
                   if (real === target.path || !FSUtil.contains(real, update.path)) return
-                  if (isInput(path.join(target.path, path.relative(real, update.path)))) yield* requestReload
+                  if (counts(path.join(target.path, path.relative(real, update.path)))) yield* requestReload // [lean] the same
                 }),
               ),
             ),
@@ -533,15 +701,31 @@ export const layer = (options?: Options) =>
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
-        const same = isDeepStrictEqual(configs, next.configs) && isDeepStrictEqual(broken, next.broken)
+        const state = (item?: Guard) => [item?.enabled, item?.hash, item?.waiting]
+        const same =
+          isDeepStrictEqual(configs, next.configs) &&
+          isDeepStrictEqual(broken, next.broken) &&
+          isDeepStrictEqual(state(guard), state(next.guard)) // [lean]
         if (same && !compatibilityChanged) return
         sources = next.sources
         configs = next.configs
         broken = next.broken
+        yield* settle(next.guard) // [lean]
         yield* bus.publish(Event.Updated, {})
       })
 
       const reload = () => reloadLock.withPermit(reloadUnlocked())
+
+      // [lean] the files as they are at this moment, when they are still those that are in force
+      const unchanged = Effect.fn("Config.unchanged")(function* (trust: ConfigTrust.Trust) {
+        const current = guard
+        if (!current || current.waiting) return
+        const texts = new Map<string, string>()
+        for (const file of current.project.texts.keys())
+          texts.set(file, (yield* fs.readFileStringSafe(file).pipe(Effect.orElseSucceed(() => undefined))) ?? "")
+        const snapshot = yield* trust.snapshot({ ...current.project, texts })
+        return snapshot?.hash === current.hash ? snapshot : undefined
+      })
 
       // Subscribe eagerly so synchronous watch readiness isn't dropped.
       const pendingReloads = yield* PubSub.subscribe(reloads)
@@ -617,12 +801,57 @@ export const layer = (options?: Options) =>
         (effect) => updateLock.withPermit(effect),
       )
 
+      // [lean] see the interface
+      const usable = () =>
+        configs.filter((entry) => {
+          const name = entry.path ?? names.get(entry)
+          return entry.type !== "document" || name === undefined || !broken.has(name)
+        })
+      const trusting = trust && {
+        question: Effect.sync(() => guard?.waiting?.question),
+        allow: (hash: string) =>
+          reloadLock.withPermit(
+            Effect.gen(function* () {
+              yield* reloadUnlocked()
+              if (guard?.enabled && !guard.waiting) return guard.hash === hash
+              if (guard?.waiting?.question?.hash !== hash) return false
+              yield* trust.approve(hash)
+              yield* reloadUnlocked()
+              return true
+            }).pipe(
+              Effect.provide(context),
+              Effect.catchCause((cause) =>
+                Effect.logError("failed to keep the answer for a project", { cause }).pipe(Effect.as(false)),
+              ),
+            ),
+          ),
+        keep: <E, R>(file: string, text: string, write: Effect.Effect<void, E, R>) =>
+          reloadLock.withPermit(
+            Effect.gen(function* () {
+              const before = guard?.enabled && !(yield* trust.own(file)) ? yield* unchanged(trust) : undefined
+              yield* write
+              if (!before) return
+              yield* trust
+                .approve(trust.after(before, file, text))
+                .pipe(Effect.catch((error) => Effect.logError("failed to keep the answer for a project", { error })))
+            }),
+          ),
+        view: Effect.gen(function* () {
+          const current = guard
+          if (!current?.enabled || (yield* unchanged(trust))) return { held: false, entries: usable() }
+          if (!current.waiting) yield* requestReload
+          const theirs = new Set<Entry>([...current.direct, ...current.folders])
+          return { held: theirs.size > 0, entries: usable().filter((entry) => !theirs.has(entry)) }
+        }),
+      }
+
       return Service.of({
         entries: Effect.fnUntraced(function* () {
-          return configs.filter((entry) => entry.type !== "document" || !entry.path || !broken.has(entry.path))
+          return usable()
         }),
+        ...(trusting ? { trust: trusting } : {}), // [lean]
         // [lean] see the interface
-        files: () => Effect.sync(() => ({ entries: configs, broken })),
+        files: () => Effect.sync(() => ({ entries: configs, broken, names })),
         compatibility: () =>
           Effect.all({
             claude: Effect.filter(sources.claude, fs.isDir),

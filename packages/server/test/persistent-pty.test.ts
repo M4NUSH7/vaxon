@@ -34,6 +34,7 @@ smoke(
         database: { path: fixture.database },
         pty: { root: fixture.directory },
         fs: { filewatcher: false },
+        models: { fetch: false }, // [lean] tests ask no server for the model list
       })
       const base = HttpServer.formatAddress(server.address)
       const client = Vaxon.make({ baseUrl: base, headers: { authorization: `Basic ${btoa("vaxon:secret")}` } })
@@ -150,6 +151,7 @@ smoke(
         database: { path: fixture.database },
         pty: { root: fixture.directory },
         fs: { filewatcher: false },
+        models: { fetch: false }, // [lean] tests ask no server for the model list
       })
       const base = HttpServer.formatAddress(server.address)
       const client = Vaxon.make({ baseUrl: base, headers: { authorization: `Basic ${btoa("vaxon:secret")}` } })
@@ -358,6 +360,7 @@ smoke(
         database: { path: fixture.database },
         pty: { root: fixture.directory },
         fs: { filewatcher: false },
+        models: { fetch: false }, // [lean] tests ask no server for the model list
       })
       const base = HttpServer.formatAddress(server.address)
       const createPath = "/api/experimental/session/ses_invalid_cwd/terminal"
@@ -582,6 +585,7 @@ smoke(
         database: { path: fixture.database },
         pty: { root: fixture.directory },
         fs: { filewatcher: false },
+        models: { fetch: false }, // [lean] tests ask no server for the model list
       }
       const original = yield* ServerProcess.start<never, never>(options).pipe(
         Effect.provideService(Scope.Scope, originalScope),
@@ -661,6 +665,7 @@ smoke(
         app: { version: "test-version" },
         database: { path: fixture.database },
         fs: { filewatcher: false },
+        models: { fetch: false }, // [lean] tests ask no server for the model list
         pty: { root: fixture.directory },
       }
       const sessionID = Session.ID.make("ses_persistent_pty_gone")

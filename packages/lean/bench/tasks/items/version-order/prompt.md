@@ -1,0 +1,3 @@
+Releases are offered in the wrong order. Fix `compare(a, b)` and `latest(versions, options)` in `src/version.js` so that they follow semantic versioning.
+
+`compare` returns -1, 0 or 1. Major, minor and patch compare as numbers. A pre-release (`1.0.0-rc.1`) is lower than its release; pre-release parts separated by dots compare one by one, numeric parts as numbers and lower than text parts, text parts by ASCII order, and a shorter list is lower when all before it are equal. Build data after `+` is ignored. `latest` returns the highest version of the list, or `undefined`; it skips pre-releases unless `options.prerelease` is true, and it does not change the list.

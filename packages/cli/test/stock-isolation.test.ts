@@ -226,6 +226,7 @@ async function writeOwn(home: string, project: string, llm: string) {
   await Bun.write(
     path.join(home, ".config/vaxon/vaxon.json"),
     JSON.stringify({
+      lean: { trust: { enabled: false } },
       providers: {
         test: {
           name: "Test",

@@ -30,11 +30,14 @@ import {
   type ParentProps,
 } from "solid-js"
 import { createStore } from "solid-js/store"
+import { existsSync } from "node:fs"
+import path from "node:path"
 import { createSimpleContext } from "./helper"
 import { useConfig, useNewDesigns } from "../config"
 import { useStorageOptional } from "./storage"
 import { DevTools } from "../devtools"
-import { configDirectories } from "../util/config-directories"
+import { configDirectories, foreignDirectories } from "../util/config-directories"
+import type { ProjectTrust } from "../plugin/discovery"
 
 const themePerformance = DevTools.register({ id: "theme-performance", title: "Theme performance" })
 export type ThemeError = { name: string; error: Error }
@@ -73,15 +76,36 @@ export type ThemeSource = Readonly<{
   subscribeRefresh?(refresh: () => void): () => void
 }>
 
-export const createThemeSource = (config: string): ThemeSource => ({
-  async discover() {
-    return discoverThemes(configDirectories(config, process.cwd()))
-  },
-  subscribeRefresh(refresh) {
-    process.on("SIGUSR2", refresh)
-    return () => process.off("SIGUSR2", refresh)
-  },
-})
+// [lean] the themes of the project wait for a yes; stock loads those of every folder at once
+export const createThemeSource = (config: string, home: string, trust: ProjectTrust): ThemeSource => {
+  const loaded = new Map<string, Record<string, unknown>>()
+  return {
+    async discover() {
+      const directories = configDirectories(config, process.cwd())
+      const foreign = await foreignDirectories(directories, config, home)
+      const waiting = foreign.filter((directory) => existsSync(path.join(directory, "themes")))
+      const open = waiting.length === 0 || (await trust.ask(loaded.size > 0)).open
+      const result: Record<string, unknown> = {}
+      for (const directory of directories) {
+        const waits = waiting.includes(directory)
+        if (!waits && foreign.includes(directory)) continue
+        // Without a yes to the files as they are now, what loaded before stays.
+        const themes = waits && !open ? loaded.get(directory) : await discoverThemes([directory])
+        if (waits && themes) loaded.set(directory, themes)
+        Object.assign(result, themes)
+      }
+      return result
+    },
+    subscribeRefresh(refresh) {
+      process.on("SIGUSR2", refresh)
+      const stop = trust.subscribe(refresh)
+      return () => {
+        process.off("SIGUSR2", refresh)
+        stop()
+      }
+    },
+  }
+}
 
 const THEME_REFRESH_DELAYS = [250, 1000] as const
 

@@ -1,7 +1,11 @@
 import { afterEach, expect, test } from "bun:test"
+import { Effect } from "effect"
 import path from "node:path"
+import type { Entry } from "../src/features"
+import { LeanRuntime } from "../src/runtime"
 import { FakeProvider } from "../src/testing/provider"
 import { TestTool } from "../src/testing/tool"
+import { LeanTrust } from "../src/trust"
 import { LeanTyped } from "../src/typed"
 
 const open: (() => Promise<void>)[] = []
@@ -87,13 +91,16 @@ test("agents in .jsonc files load while their switch is on, and a wrong file swi
     steps: 7,
     request: { body: { temperature: 0 } },
   })
-  // Its list of tools is a restriction, so without rules for it the agent may do nothing.
+  // Its list of tools is a restriction: nothing that is not on it is allowed.
   const rules: { action: string; resource: string; effect: string }[] = list.find(
     (agent) => agent.id === "reader",
   ).permissions
   const denied = rules.findLastIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "deny")
   expect(denied).toBeGreaterThan(-1)
-  expect(rules.slice(denied + 1).filter((rule) => rule.effect !== "deny")).toEqual([])
+  expect(rules.slice(denied + 1).filter((rule) => rule.effect !== "deny")).toEqual([
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "external_directory", resource: "*", effect: "allow" },
+  ])
   expect(list.some((agent) => agent.id === "explore")).toBe(false)
   expect(list.find((agent) => agent.id === "plain")?.system).toBe("You are plain.")
   expect((await rpc("settings", {})).problems.join()).toMatch(/explore\.jsonc: mode: /)
@@ -236,4 +243,54 @@ test("the fake provider answers a decision model from its script", async () => {
   expect(provider.requests.map((request) => request.kind)).toEqual(["work", "decision", "work"])
   expect(provider.requests[1]!.body).toMatchObject({ model: "test-decision" })
   expect(JSON.stringify(provider.requests[2]!.body.messages)).toContain("0.9")
+})
+
+/** Runs two made-up features that give the same notice, one of them twice, and says who got it. */
+async function noticed(on: boolean, gate: (told: string[]) => LeanTrust.Gate) {
+  const told: string[] = []
+  const feature: Entry = {
+    folder: "made-up",
+    switch: "log",
+    stage: "first",
+    register: () =>
+      Effect.gen(function* () {
+        const current = yield* LeanTrust.Current
+        current?.notice("a made-up line")
+        current?.notice("a made-up line")
+      }),
+  }
+  const problems = await Effect.runPromise(
+    Effect.gen(function* () {
+      const runtime = yield* LeanRuntime.make({
+        folders: { project: "unused", lean: "unused", data: "unused" },
+        sources: Effect.succeed([{ scope: "user" as const, value: { log: { enabled: on } } }]),
+        write: () => Effect.void,
+        features: [feature, { ...feature }],
+      })
+      // The first stage of a run needs neither the engine nor what it lends.
+      yield* runtime.run("first", undefined as never, undefined as never)
+      yield* runtime.refresh
+      return runtime.problems()
+    }).pipe(Effect.provideService(LeanTrust.Current, gate(told)), Effect.scoped),
+  )
+  return { told, problems }
+}
+
+test("a feature's notice reaches the user of a run without a service and stands once in the problems", async () => {
+  expect(await noticed(true, (told) => ({ notice: (line) => void told.push(line) }))).toEqual({
+    told: ["a made-up line"],
+    problems: ["a made-up line"],
+  })
+})
+
+test("a feature's notice stands once in the problems when the tool runs as a service", async () => {
+  // A service has no screen, so its gate drops what it is told.
+  expect((await noticed(true, () => ({ notice: () => {} }))).problems).toEqual(["a made-up line"])
+})
+
+test("with its switch off a feature gives no notice", async () => {
+  expect(await noticed(false, (told) => ({ notice: (line) => void told.push(line) }))).toEqual({
+    told: [],
+    problems: [],
+  })
 })

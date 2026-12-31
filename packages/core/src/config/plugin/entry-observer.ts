@@ -38,14 +38,21 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
   readonly config: Config.Interface
   readonly event: EventDomain
   readonly directories: readonly string[]
-  readonly load: () => Effect.Effect<A[]>
+  readonly load: (entries: readonly Entry[]) => Effect.Effect<A[]>
   readonly reload: Effect.Effect<void>
 }) {
   const config = input.config
   const loaded = { documents: [] as A[] }
-  const reload = input.load().pipe(
-    Effect.tap((documents) => Effect.sync(() => (loaded.documents = documents))),
-    Effect.andThen(input.reload),
+  // [lean] files that changed after their yes stay out; the answer comes with `config.updated`
+  const reload = Config.view(config).pipe(
+    Effect.flatMap((view) =>
+      view.held
+        ? Effect.void
+        : input.load(view.entries).pipe(
+            Effect.tap((documents) => Effect.sync(() => (loaded.documents = documents))),
+            Effect.andThen(input.reload),
+          ),
+    ),
   )
   // One trigger feed serializes reloads and shares one debounce window;
   // subscribing before the initial scan means updates racing the scan still
@@ -70,7 +77,7 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
     Stream.runForEach(() => reload),
     Effect.forkScoped({ startImmediately: true }),
   )
-  loaded.documents = yield* input.load()
+  loaded.documents = yield* input.load((yield* Config.view(config)).entries) // [lean] stock: input.load()
   return loaded
 })
 

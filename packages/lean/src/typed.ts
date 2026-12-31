@@ -36,9 +36,16 @@ export function follow(area: TextareaRenderable) {
   tracks.set(area, track)
   update(area, track, () => FROM_FILL)
   const press = area.handleKeyPress
+  let pressing = false
   area.handleKeyPress = (key) => {
     update(area, track, () => FROM_FILL)
-    const handled = press.call(area, key)
+    pressing = true
+    let handled: boolean
+    try {
+      handled = press.call(area, key)
+    } finally {
+      pressing = false
+    }
     // A key can also undo or replace, so only the character of the key itself counts.
     const typed = key.name === "space" ? " " : key.sequence
     update(area, track, (inserted) => (inserted === typed ? track.tick : FROM_FILL))
@@ -50,6 +57,11 @@ export function follow(area: TextareaRenderable) {
       }, 0)
     }
     return handled
+  }
+  const insert = area.insertText
+  area.insertText = (text) => {
+    if (!pressing) cut(area, track)
+    insert.call(area, text)
   }
   // History, drafts, --prompt and the external editor replace the whole text.
   const set = area.setText
@@ -89,6 +101,18 @@ export function text(area: TextareaRenderable | undefined) {
         : part.text.replace(/\S(?:[\s\S]*\S)?/, part.from === FROM_PASTE ? PASTED : FILLED),
     )
     .join("")
+}
+
+/** Forgets the selected text that is about to be replaced, so that nothing of it is found again in the new text. */
+function cut(area: TextareaRenderable, track: Track) {
+  const range = area.getSelection()
+  if (!range) return
+  update(area, track, () => FROM_FILL)
+  // The box counts in columns, the track in characters.
+  const start = area.getTextRange(0, range.start).length
+  const end = start + area.getTextRange(range.start, range.end).length
+  track.text = track.text.slice(0, start) + track.text.slice(end)
+  track.from.splice(start, end - start)
 }
 
 /** Finds the one region that changed since the last look and notes where its new text comes from. */

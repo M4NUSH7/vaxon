@@ -65,7 +65,7 @@ test("what the router sets is no pick on the next turn, not for another agent an
   expect(local.model.picked()).toBe(false)
 })
 
-test("a pick that is not sent yet stays when the router sets another model, and moves with the agent", async () => {
+test("a pick that is not sent yet stays when the router sets another model, and stays with its agent", async () => {
   const { setup, local, open, selected } = await start()
   await using _ = setup
   await open()
@@ -74,5 +74,9 @@ test("a pick that is not sent yet stays when the router sets another model, and 
   expect(local.model.selection("ses_first")).toMatchObject({ modelID: "third" })
   expect(local.model.picked("ses_first")).toBe(true)
   local.agent.set("plan")
+  expect(local.model.selection("ses_first")).toMatchObject({ modelID: "first" })
+  expect(local.model.picked("ses_first")).toBe(false)
+  local.agent.set("build")
+  expect(local.model.selection("ses_first")).toMatchObject({ modelID: "third" })
   expect(local.model.picked("ses_first")).toBe(true)
 })

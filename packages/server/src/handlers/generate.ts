@@ -1,8 +1,11 @@
 import { Generate } from "@vaxon/core/generate"
+import { Instance } from "@vaxon/core/instance/service"
+import { Lean } from "@vaxon/core/lean"
 import { VideoGeneration } from "@vaxon/core/video-generation"
 import { Location } from "@vaxon/core/location"
 import { LocationServiceMap } from "@vaxon/core/location-service-map"
 import { AbsolutePath } from "@vaxon/core/schema"
+import { Session } from "@vaxon/core/session"
 import {
   VideoNotFoundError,
   InvalidRequestError,
@@ -21,8 +24,10 @@ import type {
 } from "@vaxon/schema/generate"
 import { Global } from "@vaxon/util/global"
 import { Model } from "@vaxon/schema/model"
+// [lean] the core's own name for the session schema, without an import alias
+import { SessionSchema } from "@vaxon/core/session/schema"
 import { Effect } from "effect"
-import { HttpServerResponse } from "effect/http"
+import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { locationErrors } from "../location"
@@ -33,6 +38,32 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
     const locations = yield* LocationServiceMap.Service
     const videos = yield* VideoGeneration.Service
     const services = locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))
+    const sessions = yield* Session.Service
+    const instances = yield* Instance.Service
+    // [lean] a model called here is seen by neither the router nor the limits, so a session's own fetch may not do it
+    const guarded =
+      <Request, A, E, R>(handler: (request: Request) => Effect.Effect<A, E, R>) =>
+      (request: Request & { readonly request: HttpServerRequest.HttpServerRequest }) =>
+        Effect.gen(function* () {
+          const caller = request.request.headers["x-vaxon-code-mode-session"]
+          if (caller !== undefined) {
+            const info = yield* sessions
+              .get(SessionSchema.ID.make(caller))
+              .pipe(Effect.mapError(() => new InvalidRequestError({ message: `Session not found: ${caller}` })))
+            const settings = yield* Lean.Service.use((lean) => Effect.sync(lean.settings)).pipe(
+              instances.provide(info),
+              locationErrors,
+            )
+            if (settings.router.mode !== "off" || settings.limits.enabled)
+              return yield* new InvalidRequestError({
+                message:
+                  "This program may not call the generate routes while lean.router or lean.limits is on: " +
+                  "neither the models the user refuses nor the budget would count here. " +
+                  "Use llm(), agent() or a subagent instead.",
+              })
+          }
+          return yield* handler(request)
+        })
     const text = Effect.fn("server.generate.text")(
       function* (request: { readonly payload: { readonly prompt: string; readonly model?: Model.Ref } }) {
         const generate = yield* Generate.Service
@@ -103,13 +134,13 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
       locationErrors,
     )
     return handlers
-      .handle("generate.text", text)
-      .handle("generate.textLegacy", text)
-      .handle("generate.image", image)
-      .handle("generate.decisions", decisions)
-      .handle("generate.transcription", transcription)
-      .handle("generate.speech", speech)
-      .handle("generate.video.create", videoCreate)
+      .handle("generate.text", guarded(text))
+      .handle("generate.textLegacy", guarded(text))
+      .handle("generate.image", guarded(image))
+      .handle("generate.decisions", guarded(decisions))
+      .handle("generate.transcription", guarded(transcription))
+      .handle("generate.speech", guarded(speech))
+      .handle("generate.video.create", guarded(videoCreate))
       .handle("generate.video.get", videoGet)
   }),
 )
