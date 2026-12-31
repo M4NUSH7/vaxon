@@ -18,15 +18,32 @@ const SHELL = /(?<=Commands run on Windows using )(?:pwsh|powershell)(?=\. )/g
 const unnamed = (value: unknown): unknown =>
   JSON.parse(JSON.stringify(value), (_, text) => (typeof text === "string" ? text.replace(SHELL, "<shell>") : text))
 
+/** The present year as the tool sees it: the test runner itself keeps to UTC. */
+const present = () => Number(Bun.spawnSync([process.execPath, "-p", "new Date().getFullYear()"]).stdout.toString())
+
+/** The search tool names the present year, so that one sentence of the recording gets it too. */
+const dated = (value: unknown, year: number): unknown =>
+  JSON.parse(JSON.stringify(value), (_, text) =>
+    typeof text === "string" ? text.replaceAll("The current year is 2026.", `The current year is ${year}.`) : text,
+  )
+
 for (const mode of modes) {
   test.skipIf(!existsSync(file))(
     `with every switch off each request of five scenarios is equal to stock on Windows with one test provider, apart from the renames and their accepted consequences (${mode} tool mode)`,
     async () => {
       const stock = (await reference())[mode]
-      expect(unnamed(requests(await record(mode)))).toEqual(unnamed(expected(stock).scenarios))
+      expect(unnamed(requests(await record(mode)))).toEqual(unnamed(dated(expected(stock).scenarios, present())))
     },
   )
 }
+
+test("the recording gets the present year in the sentence of the search tool and nowhere else", () => {
+  const text = (year: number) => `The current year is ${year}. Use this year.`
+  const recorded = dated([text(2026), "Released in 2026."], 2031)
+  expect(recorded).toEqual([text(2031), "Released in 2026."])
+  for (const other of [text(2026), text(2030), text(2031).replace("current", "present")])
+    expect([other, "Released in 2026."]).not.toEqual(recorded)
+})
 
 test("two machines whose shells differ only by name compare as equal", () => {
   const sent = (shell: string) => ({

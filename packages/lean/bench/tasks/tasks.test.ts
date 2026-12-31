@@ -14,13 +14,21 @@ import { solution } from "./solutions.js"
 const root = mkdtempSync(join(tmpdir(), "bench-tasks-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-/** Writes the files into a new folder and runs the task's check there, the way a runner does. */
-async function judge(task: Task, files: Readonly<Record<string, string>>, command = task.check) {
+/** A new folder with these files. */
+function lay(task: Task, files: Readonly<Record<string, string>>) {
   const project = mkdtempSync(join(root, `${task.id}-`))
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(project, path)), { recursive: true })
     writeFileSync(join(project, path), text)
   }
+  return project
+}
+
+/** Writes the files into a new folder and runs the task's check there, the way a runner does. */
+const judge = (task: Task, files: Readonly<Record<string, string>>, command = task.check) =>
+  run(lay(task, files), command)
+
+async function run(project: string, command: string) {
   const env = { ...process.env, PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) }
   const child = spawn(command, { cwd: project, shell: true, env })
   const output: string[] = []
@@ -83,10 +91,16 @@ describe.concurrent.each(tasks.map((task) => [task.id, task] as const))("%s", (_
 
   test("needs every file of the solution", async () => {
     const changed = solution(task.id)
-    for (const path of Object.keys(changed)) {
-      const rest = Object.fromEntries(Object.entries(changed).filter(([other]) => other !== path))
-      expect([path, (await judge(task, { ...task.files, ...rest })).code]).toEqual([path, 1])
+    // One folder for all of them: the largest task has 41 such files in a project of 325.
+    const project = lay(task, { ...task.files, ...changed })
+    for (const [path, text] of Object.entries(changed)) {
+      const before = task.files[path]
+      if (before === undefined) rmSync(join(project, path))
+      else writeFileSync(join(project, path), before)
+      expect([path, (await run(project, task.check)).code]).toEqual([path, 1])
+      writeFileSync(join(project, path), text)
     }
+    expect((await run(project, task.check)).code).toBe(0)
   })
 })
 

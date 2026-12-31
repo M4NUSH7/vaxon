@@ -2128,7 +2128,7 @@
     "packages/lean/test/contract.test.ts": 19,
     "packages/lean/test/decisions.test.ts": 3,
     "packages/lean/test/edits-tool.test.ts": 18,
-    "packages/lean/test/equal-to-stock.test.ts": 8,
+    "packages/lean/test/equal-to-stock.test.ts": 9,
     "packages/lean/test/keys-cache.test.ts": 4,
     "packages/lean/test/keys-rule.test.ts": 10,
     "packages/lean/test/keys.test.ts": 11,
@@ -3872,7 +3872,7 @@
     "packages/lean/test/decisions.test.ts": 3,
     "packages/lean/test/edits-tool.test.ts": 18,
     "packages/lean/test/equal-to-stock.test.ts": {
-      "tests": 8,
+      "tests": 9,
       "skipped": [
         "each rename and each accepted consequence is needed",
         "the limits named above are those of the recording",
