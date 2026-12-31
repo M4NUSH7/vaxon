@@ -2,6 +2,9 @@ export * as LeanFeatures from "./features.js"
 
 import { LeanPage } from "../page/index.js"
 import { LeanAgents } from "./agents/index.js"
+import { LeanAgentsLog } from "./agents/log/index.js"
+import { LeanAskAfter } from "./ask/after/index.js"
+import { LeanAsk } from "./ask/index.js"
 import { LeanChecks } from "./checks/index.js"
 import { LeanCompaction } from "./compaction/index.js"
 import { LeanDecision } from "./decision/index.js"
@@ -36,8 +39,12 @@ export const ALL: readonly Entry[] = [
   { folder: "router/scores", switch: "router", stage: "last", register: LeanScores.register },
   { folder: "router/choice", switch: "router", stage: "last", register: LeanChoice.register },
   { folder: "checks", switch: "checks", stage: "last", register: LeanChecks.register },
+  // The memory hint starts before the router decides and is added after it, so that the message waits only once.
+  { folder: "ask", switch: "ask", stage: "last", register: LeanAsk.register },
   { folder: "router/attach", switch: "router", stage: "last", register: LeanRouter.register },
+  { folder: "ask/after", switch: "ask", stage: "last", register: LeanAskAfter.register },
   { folder: "agents", switch: "agents", stage: "last", register: LeanAgents.register },
+  { folder: "agents/log", switch: "log", stage: "last", register: LeanAgentsLog.register },
   { folder: "edits", switch: "edits", stage: "last", register: LeanEdits.register },
   { folder: "output", switch: "output", stage: "last", register: LeanOutput.register },
   { folder: "limits", switch: "limits", stage: "last", register: LeanLimits.register },

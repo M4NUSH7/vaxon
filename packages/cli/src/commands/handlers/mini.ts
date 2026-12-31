@@ -5,6 +5,8 @@ import { ServerConnection } from "../../services/server-connection"
 import { Config } from "../../config"
 import { resolve } from "@vaxon/tui/config"
 import { Global } from "@vaxon/util/global"
+import { Service } from "@vaxon/client/effect/service"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 
 export default Runtime.handler(Commands.commands.mini, (input) =>
   Effect.gen(function* () {
@@ -19,6 +21,14 @@ export default Runtime.handler(Commands.commands.mini, (input) =>
     const fileSystem = yield* FileSystem.FileSystem
     const runServicePromise = Effect.runPromiseWith(Context.make(FileSystem.FileSystem, fileSystem))
     const service = server.service
+    // [lean] it has no dialog for this, and a line has to be there before it draws
+    yield* Effect.promise(() =>
+      LeanTrustLine.write(
+        { url: server.endpoint.url, headers: Service.headers(server.endpoint) },
+        process.cwd(),
+        AbortSignal.timeout(5000),
+      ),
+    )
     yield* Effect.promise(() =>
       runMini({
         server: {

@@ -20,6 +20,7 @@ import {
 } from "effect"
 import { ChildProcess } from "effect/process"
 import { produce } from "immer"
+import { LeanTrust } from "@vaxon/lean/trust/index"
 import { Shell } from "@vaxon/schema/shell"
 import { AppProcess } from "@vaxon/util/process"
 import { CrossSpawnSpawner } from "@vaxon/util/cross-spawn-spawner"
@@ -951,6 +952,8 @@ const layer = () =>
         invocation.env = yield* lean
           .environment("shell", invocation.env)
           .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })))
+        // [lean] last, so that no hook takes it away: in such a shell nobody can allow a project's settings
+        if (lean.settings().trust.enabled) invocation.env[LeanTrust.AGENT_SHELL] = "1"
 
         const id = Shell.ID.ascending()
         const args = ShellSelect.args(invocation.shell, invocation.command)

@@ -1,0 +1,3 @@
+Implement `buildOrder(targets, graph)` in `src/order.js`.
+
+`graph` maps a name to the list of names it depends on. Return the targets and everything they depend on, each once, every name after all of its dependencies. Among names that are ready at the same time, take the alphabetically first. A name that is missing from `graph` is an `Error` whose message holds that name and the name that needs it. A dependency cycle among the needed names is an `Error` with a property `cycle`: the names along the loop, starting with its alphabetically first one, in "depends on" direction, without repeating it. Cycles and missing names that no target needs are ignored. Chains of 50,000 names must work.

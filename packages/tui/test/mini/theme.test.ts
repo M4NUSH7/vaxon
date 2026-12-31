@@ -2,6 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import path from "node:path"
 import { RGBA, type CliRenderer, type TerminalColors } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
+import { LeanSettings } from "@vaxon/lean/settings"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 import { resolveThemeDocument, selectTheme, type ResolvedTheme } from "@vaxon/theme/tui"
 import {
   RUN_THEME_MONO,
@@ -436,3 +438,55 @@ test.each(["system", "opencode"])(
     }
   },
 )
+
+test("a project theme waits for the yes, and with the switch off it loads as in stock", async () => {
+  const work = await tmpdir()
+  const before = process.cwd()
+  process.chdir(work.path)
+  const answer: { question?: unknown; enabled: boolean } = { enabled: true }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      Response.json({
+        output: {
+          settings: { ...LeanSettings.DEFAULTS, trust: { enabled: answer.enabled } },
+          problems: [],
+          ...(answer.question ? { question: answer.question } : {}),
+        },
+      }),
+  })
+  const base = selectTheme(getVaxonTheme(), "dark")
+  const write = (color: string) => {
+    const { hue, ...tokens } = { ...base, text: { ...base.text, base: color } }
+    return Bun.write(path.join(work.path, ".vaxon/themes/theirs.json"), JSON.stringify({ base: tokens, dark: { hue } }))
+  }
+  const ask = () => LeanTrustLine.read({ url: server.url.toString() }, work.path, AbortSignal.timeout(5000))
+  const shown = async () => {
+    const theme = await resolveRunTheme(renderer({ colors: terminalColors({}, "dark") }), {
+      name: "theirs",
+      mode: "dark",
+    })
+    theme.block.syntax?.destroy()
+    return theme.footer.text as RGBA
+  }
+  try {
+    await write("#123456")
+    expect((await shown()).equals(RGBA.fromHex("#123456"))).toBe(false)
+    answer.question = { hash: "one", project: work.path, files: [], starts: [], changed: false }
+    expect(await ask()).toContain("were not loaded")
+    expect((await shown()).equals(RGBA.fromHex("#123456"))).toBe(false)
+    answer.question = undefined
+    expect(await ask()).toBeUndefined()
+    expect((await shown()).equals(RGBA.fromHex("#123456"))).toBe(true)
+    await write("#654321")
+    expect((await shown()).equals(RGBA.fromHex("#123456"))).toBe(true)
+    answer.enabled = false
+    await ask()
+    expect((await shown()).equals(RGBA.fromHex("#654321"))).toBe(true)
+  } finally {
+    process.chdir(before)
+    await server.stop(true)
+    await work[Symbol.asyncDispose]()
+  }
+})

@@ -5,8 +5,10 @@ import { Goal } from "@vaxon/schema/goal"
 import { Mcp } from "@vaxon/schema/mcp"
 import type { Model } from "@vaxon/schema/model"
 import type { Session } from "@vaxon/schema/session"
+import { LeanPick } from "@vaxon/lean/pick"
 import { FSUtil } from "@vaxon/util/fs-util"
 import { Cause, Deferred, Effect, Exit, Queue, Ref, Scope, Semaphore, Stream } from "effect"
+import { FetchHttpClient } from "effect/http"
 import type { ACPCatalog, Catalog } from "./catalog"
 import { ACPClient } from "./client"
 import { availableCommands, configOptions, currentMode, modeState, type Change, type Selection } from "./config-option"
@@ -319,7 +321,10 @@ export const make = Effect.fnUntraced(function* (input: {
       const previous = yield* Ref.getAndUpdate(attached.selection, (selection) => ({ ...selection, ...change }))
       yield* (
         "model" in change
-          ? input.client.session.switchModel({ sessionID: attached.id, model: change.model })
+          ? input.client.session.switchModel({ sessionID: attached.id, model: change.model }).pipe(
+              // [lean] only a user changes the model here, so it is a pick; the generated call takes no headers
+              Effect.provideService(FetchHttpClient.RequestInit, { headers: LeanPick.headers(change.model) }),
+            )
           : input.client.session.switchAgent({ sessionID: attached.id, agent: change.modeID })
       ).pipe(
         Effect.catch(ACPClient.classify),

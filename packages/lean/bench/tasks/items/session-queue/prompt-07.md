@@ -1,0 +1,1 @@
+7. `options.key`: while a job with this key is waiting or taken, another `add` with it adds nothing and returns the first id. A finished or dead job frees its key; reviving one whose key is in use again throws.

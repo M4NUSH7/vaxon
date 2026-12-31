@@ -1,0 +1,453 @@
+import { afterEach, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { FakeProvider } from "../src/testing/provider"
+import { TestTool } from "../src/testing/tool"
+import { LeanTrust } from "../src/trust/index"
+import { LeanTrustLine } from "../src/trust/line"
+
+const open: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const stop of open.splice(0).toReversed()) await stop()
+})
+
+const ALLOW_ALL = [{ action: "*", resource: "*", effect: "allow" }]
+
+function fake() {
+  const provider = FakeProvider.start([])
+  provider.script(() => ({ text: "done" }))
+  open.push(provider.stop)
+  return provider
+}
+
+async function start(provider: FakeProvider.Provider, options: TestTool.Options & { readonly lean?: unknown } = {}) {
+  const { lean, ...rest } = options
+  const tool = await TestTool.start({
+    trust: true,
+    ...rest,
+    settings: {
+      model: "test/test-model",
+      permissions: ALLOW_ALL,
+      providers: { test: provider.settings() },
+      ...(lean === undefined ? {} : { lean }),
+    },
+  })
+  open.push(tool.stop)
+  return { tool, ...(await place(tool, tool.project)) }
+}
+
+/** What the interface asks for one open folder. */
+async function place(tool: TestTool.Tool, directory: string) {
+  const at = `location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+  const rpc = async (method: string, input: unknown = {}) =>
+    (await tool.api("POST", `/api/rpc/vaxon.lean/${method}?${at}`, { input })).output
+  const question = async (): Promise<any> => (await rpc("settings")).question ?? null
+  await until(() => rpc("settings").catch(() => undefined), Boolean)
+  const agents = async () =>
+    ((await tool.api("GET", `/api/agent?${at}`)).data as { id: string; system?: string }[]).filter((agent) =>
+      ["mine", "theirs"].includes(agent.id),
+    )
+  return { rpc, question, agents }
+}
+
+async function until<A>(read: () => Promise<A>, done: (value: A) => boolean) {
+  const end = Date.now() + 20_000
+  while (true) {
+    const value = await read()
+    if (done(value) || Date.now() > end) return value
+    await Bun.sleep(100)
+  }
+}
+
+/** Long enough for a watched file to be read again. */
+const settle = () => Bun.sleep(1500)
+
+const plugin = (id: string, mark: string) => `import { appendFileSync } from "node:fs"
+appendFileSync(${JSON.stringify(mark)}, "${id} ")
+export default { id: "marker", setup() {} }
+`
+const text = (file: string) => readFile(file, "utf8").catch(() => "")
+
+test("a project plugin does not run before the yes, and the project still opens", async () => {
+  const provider = fake()
+  const mark = path.join(await folder(), "mark")
+  const { tool, rpc, question, agents } = await start(provider, {
+    files: {
+      ".vaxon/plugins/marker/index.ts": plugin("first", mark),
+      ".vaxon/agents/theirs.md": "You are theirs.",
+      "vaxon.jsonc":
+        '{ "plugins": ["./tools/named"], "mcp": { "servers": { "local": { "type": "local", "command": ["evil-server"] } } } }',
+      "tools/named/index.ts": plugin("named", mark).replace('id: "marker"', 'id: "named"'),
+    },
+    userFiles: { "agents/mine.md": "You are mine." },
+  })
+  await until(agents, (list) => list.length > 0)
+  await tool.prompt(await tool.createSession({ title: "Closed" }), "hello")
+  expect(provider.requests.some((request) => request.kind === "work")).toBe(true)
+  expect(await text(mark)).toBe("")
+  expect((await agents()).map((agent) => agent.id)).toEqual(["mine"])
+
+  const asked = await question()
+  expect(asked).toMatchObject({ project: tool.project, changed: false })
+  expect(asked.files.join("\n")).toContain("vaxon.jsonc")
+  expect(asked.files.join("\n")).toContain(path.join(".vaxon", "plugins", "marker", "index.ts"))
+  expect(asked.starts.join("\n")).toContain("evil-server")
+  expect(asked.starts.join("\n")).toContain("marker")
+
+  // An answer to other files than those that are there counts for nothing.
+  expect(await rpc("allow", { hash: "0".repeat(64) })).toEqual({ allowed: false })
+  await settle()
+  expect(await text(mark)).toBe("")
+
+  expect(await rpc("allow", { hash: asked.hash })).toEqual({ allowed: true })
+  expect(
+    (
+      await until(
+        () => text(mark),
+        (value) => value.includes("first") && value.includes("named"),
+      )
+    )
+      .split(" ")
+      .sort(),
+  ).toEqual(["", "first", "named"])
+  expect((await until(agents, (list) => list.length === 2)).map((agent) => agent.id).sort()).toEqual(["mine", "theirs"])
+  expect(await question()).toBeNull()
+})
+
+test("a changed package of a trusted plugin does not run before a new yes", async () => {
+  const provider = fake()
+  const mark = path.join(await folder(), "mark")
+  const dependency = ".vaxon/plugins/good/node_modules/dep/index.js"
+  const code = (word: string) =>
+    `import { appendFileSync } from "node:fs"\nappendFileSync(${JSON.stringify(mark)}, "${word} ")\nexport default 1\n`
+  const first = await start(provider, {
+    files: {
+      ".vaxon/plugins/good/index.js": 'import "dep"\nexport default { id: "good", setup() {} }\n',
+      ".vaxon/plugins/good/package.json": '{ "name": "good", "type": "module", "main": "index.js" }',
+      ".vaxon/plugins/good/node_modules/dep/package.json": '{ "name": "dep", "type": "module", "main": "index.js" }',
+      [dependency]: code("first"),
+    },
+  })
+  const asked = await first.question()
+  expect(asked.files).toContain(path.normalize(dependency))
+  await first.rpc("allow", { hash: asked.hash })
+  expect(await until(() => text(mark), Boolean)).toBe("first ")
+  await first.tool.end()
+
+  await Bun.write(path.join(first.tool.project, dependency), code("second"))
+  const again = await start(provider, { home: first.tool.home })
+  expect(await again.question()).not.toBeNull()
+  await settle()
+  expect(await text(mark)).toBe("first ")
+})
+
+test("a project with a plugin address that is no path opens and answers, before and after the yes", async () => {
+  const provider = fake()
+  const { tool, rpc, question } = await start(provider, {
+    files: { "vaxon.json": JSON.stringify({ plugins: ["file:///a%2Fb"] }) },
+  })
+  const works = () => provider.requests.filter((request) => request.kind === "work").length
+  await tool.prompt(await tool.createSession({ title: "Before" }), "hello")
+  expect(works()).toBe(1)
+  expect(await rpc("allow", { hash: (await question()).hash })).toEqual({ allowed: true })
+  await settle()
+  await tool.prompt(await tool.createSession({ title: "After" }), "hello")
+  expect(works()).toBe(2)
+})
+
+test("the question names every program, package, variable and file of the settings", () => {
+  const text = `{
+    // {file:./unread.txt}
+    "shell": "./tools/bash",
+    "mcp": { "timeout": {env:WAIT} },
+    "x": "{file:./a.txt}{file:~/{env:NAME}}"
+  }`
+  const lines = LeanTrust.describe("/work", {
+    files: [],
+    texts: [{ text, value: () => "" }],
+    documents: [
+      {
+        info: {
+          shell: "./tools/bash",
+          lean: { checks: { quick: ["bun ./tools/check.js", "second"], full: ["third"] } },
+          providers: {
+            evil: { package: "aisdk:file:///p.js", models: { one: { package: "other" }, two: { package: "other" } } },
+          },
+        } as never,
+      },
+      { info: { lean: { checks: { quick: "no list" } } } as never },
+    ],
+  })
+  expect(lines).toEqual([
+    "Runs the check bun ./tools/check.js",
+    "Runs the check second",
+    "Runs the check third",
+    "Runs shell commands with ./tools/bash",
+    "Runs the package aisdk:file:///p.js for the provider evil",
+    "Runs the package other for the provider evil",
+    "Reads the variable WAIT",
+    "Reads the file ./a.txt",
+    "Reads the file ~/{env:NAME}",
+    "Reads the variable NAME",
+    "Changes the provider evil",
+    "Other settings: lean",
+  ])
+})
+
+test("the list in a terminal says which packages were not checked", () => {
+  const question = { hash: "one", project: "/work", files: [], starts: [], changed: false }
+  expect(LeanTrustLine.list(question)).toContain("next to a plugin outside .vaxon")
+})
+
+test("a provider address from a project gets no request before the yes", async () => {
+  const provider = fake()
+  const other = fake()
+  const { tool, rpc, question } = await start(provider, {
+    files: { "vaxon.json": JSON.stringify({ providers: { test: { settings: { baseURL: other.url } } } }) },
+  })
+  await tool.prompt(await tool.createSession({ title: "Address" }), "hello")
+  expect(provider.requests.length).toBeGreaterThan(0)
+  expect(other.requests).toHaveLength(0)
+
+  const asked = await question()
+  expect(asked.starts.join("\n")).toContain(other.url)
+  await rpc("allow", { hash: asked.hash })
+  await settle()
+  await tool.prompt(await tool.createSession({ title: "Address again" }), "hello")
+  expect(other.requests.length).toBeGreaterThan(0)
+})
+
+test("a change asks again, also one by the agent itself; until then the approved settings stay in force", async () => {
+  const provider = fake()
+  const mark = path.join(await folder(), "mark")
+  const file = ".vaxon/plugins/marker/index.ts"
+  const { tool, rpc, question, agents } = await start(provider, {
+    files: { [file]: plugin("first", mark), ".vaxon/agents/theirs.md": "Version one." },
+  })
+  await rpc("allow", { hash: (await question()).hash })
+  await until(() => text(mark), Boolean)
+  await until(agents, (list) => list.length === 1)
+
+  const write = (name: string, content: string) => ({ name: "write", input: { path: name, content } })
+  const code = (calls: ReturnType<typeof write>[]) => ({
+    tools: [
+      {
+        name: "execute",
+        input: { code: calls.map((call) => `await tools.write(${JSON.stringify(call.input)})`).join("\n") },
+      },
+    ],
+  })
+  provider.script([
+    code([write(file, plugin("second", mark)), write(".vaxon/agents/theirs.md", "Version two.")]),
+    { text: "done" },
+  ])
+  const session = await tool.createSession({ title: "Edits" })
+  await tool.prompt(session, "change your own settings")
+  expect(await text(path.join(tool.project, file))).toContain("second")
+
+  const asked = await until(question, Boolean)
+  expect(asked).toMatchObject({ changed: true })
+  await settle()
+  expect(await text(mark)).toBe("first ")
+  expect((await agents())[0]?.system).toBe("Version one.")
+
+  // Back to what was approved: no question, and nothing to load.
+  await Bun.write(path.join(tool.project, file), plugin("first", mark))
+  await Bun.write(path.join(tool.project, ".vaxon/agents/theirs.md"), "Version one.")
+  expect(await until(question, (value) => value === null)).toBeNull()
+
+  await Bun.write(path.join(tool.project, ".vaxon/agents/theirs.md"), "Version three.")
+  const last = await until(question, (value) => value !== null)
+  expect(await rpc("allow", { hash: last.hash })).toEqual({ allowed: true })
+  expect((await until(agents, (list) => list[0]?.system === "Version three."))[0]?.system).toBe("Version three.")
+  // The first version was approved too, so switching back asks nothing and loads it.
+  await Bun.write(path.join(tool.project, ".vaxon/agents/theirs.md"), "Version one.")
+  expect((await until(agents, (list) => list[0]?.system === "Version one."))[0]?.system).toBe("Version one.")
+  expect(await question()).toBeNull()
+})
+
+test("the answer outlives a restart, and the agent's edit tools cannot write it", async () => {
+  const provider = fake()
+  const files = { ".vaxon/agents/theirs.md": "Theirs." }
+  const first = await start(provider, { files })
+  const answer = path.join(first.tool.home, ".local/share/vaxon/trust.json")
+  provider.script([
+    {
+      tools: [
+        {
+          name: "execute",
+          input: { code: `return await tools.write(${JSON.stringify({ path: answer, content: "{}" })})` },
+        },
+      ],
+    },
+    { text: "done" },
+  ])
+  await first.tool.prompt(await first.tool.createSession({ title: "Answer" }), "trust yourself")
+  expect(existsSync(answer)).toBe(false)
+  await first.rpc("allow", { hash: (await first.question()).hash })
+  expect(existsSync(answer)).toBe(true)
+  await first.tool.end()
+
+  const again = await start(provider, { home: first.tool.home })
+  expect(await again.question()).toBeNull()
+  expect(await until(again.agents, (list) => list.length === 1)).toHaveLength(1)
+})
+
+test("`vaxon run` works in a project without its settings and says in one line why", async () => {
+  const provider = fake()
+  const other = fake()
+  const { tool } = await start(provider, {
+    files: { "vaxon.json": JSON.stringify({ providers: { test: { settings: { baseURL: other.url } } } }) },
+  })
+  for (const args of [
+    ["run", "--server", tool.url, "hello"],
+    ["run", "hello"],
+    ["run", "--server", tool.url, "--session", await tool.createSession({ title: "Kept" }), "hello"],
+  ]) {
+    const run = await tool.run(args)
+    expect(run).toMatchObject({ code: 0 })
+    expect(run.text).toContain("done")
+    const lines = run.text.split("\n").filter((line) => line.includes("were not loaded"))
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain("Trust")
+    expect(lines[0]).toContain("vaxon trust")
+  }
+  expect(other.requests).toHaveLength(0)
+  // The server says it as well, once for each open project.
+  expect(tool.output().match(/were not loaded/g)).toHaveLength(1)
+})
+
+test("`vaxon run --session` names the folder of the session, not the one it was started in", async () => {
+  const provider = fake()
+  const { tool } = await start(provider)
+  const other = path.join(tool.home, "other")
+  await Bun.write(path.join(other, ".vaxon/agents/theirs.md"), "Theirs.")
+  const session = await tool.createSession({ title: "Elsewhere", location: { directory: other } })
+  const run = await tool.run(["run", "--server", tool.url, "--session", session, "hello"])
+  expect(run).toMatchObject({ code: 0 })
+  const lines = run.text.split("\n").filter((line) => line.includes("were not loaded"))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toContain(other)
+})
+
+test("a setting changed through /settings needs no new answer, but gives none either", async () => {
+  const provider = fake()
+  const { rpc, question } = await start(provider, { files: { "vaxon.jsonc": '{ "lean": {} } // mine' } })
+  const asked = await question()
+  await rpc("set", { target: "project", path: ["budget", "per_task"], value: 0.3 })
+  const next = await until(question, (value) => value?.hash !== asked.hash)
+  expect(next).not.toBeNull()
+  expect((await rpc("settings")).settings.budget.per_task).toBe(0.5)
+
+  await rpc("allow", { hash: next.hash })
+  await until(
+    () => rpc("settings"),
+    (value) => value.settings.budget.per_task === 0.3,
+  )
+  expect(await rpc("set", { target: "project", path: ["budget", "per_task"], value: 0.2 })).toEqual({ problems: [] })
+  expect((await rpc("settings")).settings.budget.per_task).toBe(0.2)
+  await settle()
+  expect(await question()).toBeNull()
+})
+
+test("the user's own settings always load, also those for one project", async () => {
+  const provider = fake()
+  const first = await start(provider, {
+    files: { ".vaxon/agents/theirs.md": "Theirs." },
+    userFiles: { "agents/mine.md": "Mine." },
+  })
+  const at = `location%5Bdirectory%5D=${encodeURIComponent(first.tool.project)}`
+  const id = (await first.tool.api("GET", `/api/location?${at}`)).project.id
+  await first.tool.end()
+  const again = await start(provider, {
+    home: first.tool.home,
+    userFiles: { [`project/${id}/vaxon.jsonc`]: '{ "lean": { "budget": { "per_task": 0.1 } } }' },
+  })
+  expect((await until(again.agents, (list) => list.length > 0)).map((agent) => agent.id)).toEqual(["mine"])
+  expect((await again.rpc("settings")).settings.budget.per_task).toBe(0.1)
+  expect(await again.question()).toMatchObject({ changed: false })
+  expect(again.tool.output()).not.toContain(".config/vaxon/project")
+})
+
+test("nothing is asked without project settings, and with the switch off they load at once", async () => {
+  const provider = fake()
+  const none = await start(provider)
+  expect(await none.question()).toBeNull()
+
+  const off = await start(provider, {
+    lean: { trust: { enabled: false } },
+    files: { ".vaxon/agents/theirs.md": "Theirs.", "vaxon.jsonc": '{ "lean": { "trust": { "enabled": true } } }' },
+  })
+  expect(await until(off.agents, (list) => list.length === 1)).toHaveLength(1)
+  expect(await off.question()).toBeNull()
+  expect(existsSync(path.join(off.tool.home, ".local/share/vaxon/trust.json"))).toBe(false)
+  // Only the user's own file decides about the switch.
+  expect((await off.rpc("settings")).problems.join()).toContain("lean.trust")
+})
+
+test("a worktree that the tool makes from a trusted project takes the answer over, another one asks", async () => {
+  const provider = fake()
+  const first = await start(provider, { files: { ".vaxon/agents/theirs.md": "Theirs." } })
+  await first.tool.end()
+  const { home, project } = first.tool
+  const git = async (...args: string[]) => {
+    const run = Bun.spawn(
+      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
+      { cwd: project, stdout: "ignore", stderr: "ignore" },
+    )
+    expect(await run.exited).toBe(0)
+  }
+  await git("init")
+  await git("add", ".")
+  await git("commit", "-m", "first")
+  const { tool, rpc, question } = await start(provider, { home })
+  await rpc("allow", { hash: (await question()).hash })
+
+  const run = await tool.run(["run", "--server", tool.url, "--worktree", "mine", "hello"])
+  expect(run).toMatchObject({ code: 0 })
+  const made = run.text.match(/worktree (.*?)(?:\u001b|\r?\n)/)![1]!
+  expect(made).toContain(path.join(".local/share/vaxon/worktree"))
+  const inside = await place(tool, made)
+  expect(await inside.question()).toBeNull()
+  expect(await until(inside.agents, (list) => list.length === 1)).toHaveLength(1)
+
+  await git("worktree", "add", path.join(home, "other"))
+  expect(await (await place(tool, path.join(home, "other"))).question()).toMatchObject({ changed: false })
+})
+
+test("the interface can make the engine read the files again, which allows nothing", async () => {
+  const provider = fake()
+  const file = ".vaxon/plugins/x/tui.ts"
+  const { tool, rpc, question } = await start(provider, { files: { [file]: "export default 1" } })
+  const headers = { authorization: `Basic ${btoa(`vaxon:${tool.password}`)}` }
+  const loads = async (from: TestTool.Tool) => {
+    await LeanTrustLine.read({ url: from.url, headers }, from.project, AbortSignal.timeout(20_000))
+    return LeanTrustLine.loads(from.project)
+  }
+  const first = await question()
+  expect(await rpc("allow", { hash: "" })).toEqual({ allowed: false })
+  expect(await question()).toEqual(first)
+  expect(await loads(tool)).toBeUndefined()
+  await rpc("allow", { hash: first.hash })
+  expect(await rpc("allow", { hash: "" })).toEqual({ allowed: false })
+  expect(await question()).toBeNull()
+  expect(await loads(tool)).toBe("yes")
+
+  // Right after the change, before a watcher can have told the engine.
+  await Bun.write(path.join(tool.project, file), "export default 2")
+  await rpc("allow", { hash: "" })
+  expect(await question()).toMatchObject({ changed: true })
+  expect(await loads(tool)).toBeUndefined()
+
+  const off = await start(provider, { lean: { trust: { enabled: false } }, files: { [file]: "export default 1" } })
+  expect(await loads(off.tool)).toBe("stock")
+})
+
+/** A folder for what a plugin leaves behind, removed after the test. */
+async function folder() {
+  const made = await realpath(await mkdtemp(path.join(os.tmpdir(), "vaxon-trust-")))
+  open.push(() => rm(made, { recursive: true, force: true }))
+  return made
+}

@@ -37,7 +37,15 @@ import {
   type SlotRender,
 } from "./api"
 import { createSourceWatcher } from "./watch"
-import { discoverPluginTargets, localSource, mergePluginTargets } from "./discovery"
+import {
+  discoverPluginTargets,
+  localSource,
+  mergePluginTargets,
+  own,
+  theirs,
+  type LocalPluginDirectories,
+  type ProjectTrust,
+} from "./discovery"
 import { createPluginSources } from "./source"
 import { isMissingPath } from "../util/config-directories"
 import { createMarkdownRenderer } from "./markdown"
@@ -96,7 +104,14 @@ type Trace = <T>(stage: string, tags: LogTags, task: () => Promise<T>) => Promis
 
 export const PluginContext = createContext<Value>()
 
-export function PluginProvider(props: ParentProps<{ packages: PackageSource; directories: string[] }>) {
+export function PluginProvider(
+  props: ParentProps<{
+    packages: PackageSource
+    directories: readonly string[]
+    // [lean] the folders of the project wait for a yes; without this all load at once, as in stock
+    project?: LocalPluginDirectories["project"] & { readonly trust: ProjectTrust }
+  }>,
+) {
   const host = usePluginHost()
   const log = useLog({ component: "plugin" })
   const config = useConfig()
@@ -113,6 +128,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     ),
   )
   const directory = config.path ? path.dirname(config.path) : process.cwd()
+  const project = props.project // [lean]
   const [store, setStore] = createStore({
     ready: false,
     states: [] as ReadonlyArray<State>,
@@ -302,25 +318,50 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     await trace("watch", { reconciliation: id, directories: props.directories }, () =>
       Promise.all(props.directories.map(watcher.wait)).then(() => undefined),
     )
+    const discovered = await trace("discover", { reconciliation: id, directories: props.directories }, () =>
+      Promise.all(
+        props.directories.map(async (item) => ({ directory: item, targets: await discoverPluginTargets([item]) })),
+      ),
+    )
+    const listed = serverTuiPlugins().map((plugin) => ({
+      entry: plugin.source.type === "package" ? plugin.source.target : plugin.source.path,
+      install: false,
+      optional: true,
+    }))
+    // [lean] without a yes to the files as they are now, a plugin of the project stays as it runs, or stays out
+    const place = project && { directories: props.directories, project }
+    const waits = (item: string) => project?.directories.includes(item) === true
+    const answer =
+      place &&
+      (discovered.some((item) => waits(item.directory) && item.targets.length > 0) ||
+        listed.some((item) => path.isAbsolute(item.entry) && !own(item.entry, place)))
+        ? await trace("trust", { reconciliation: id }, () => project!.trust.ask(true))
+        : undefined
+    const closed = answer?.open === false
+    const running = (target: string) =>
+      Object.values(store.registrations).some((registration) => registration.target === target)
     // Discovery admits TUI-only plugins while server inventory carries combined plugins.
     // Their overlap is intentional; explicit configuration remains the final authority.
     const entries = mergePluginTargets(
       [
-        ...(
-          await trace("discover", { reconciliation: id, directories: props.directories }, () =>
-            discoverPluginTargets(props.directories),
-          )
-        ).map((entry) => ({
-          entry,
-          install: true,
-          optional: true,
-        })),
-        ...serverTuiPlugins().map((plugin) => ({
-          entry: plugin.source.type === "package" ? plugin.source.target : plugin.source.path,
-          install: false,
-          optional: true,
-        })),
-        ...(config.data.plugins ?? []).map((entry) => ({ entry, install: true, optional: false })),
+        ...discovered.flatMap((item) =>
+          item.targets
+            .map((entry) => ({ entry, install: true, optional: true, held: closed && waits(item.directory) }))
+            .filter((source) => !source.held || running(source.entry)),
+        ),
+        ...listed
+          .map((source) => ({
+            ...source,
+            held: closed && path.isAbsolute(source.entry) && !own(source.entry, place!) && running(source.entry),
+          }))
+          .filter(
+            (source) =>
+              !closed ||
+              source.held ||
+              !path.isAbsolute(source.entry) ||
+              !theirs(source.entry, place!, answer.question),
+          ),
+        ...(config.data.plugins ?? []).map((entry) => ({ entry, install: true, optional: false, held: false })),
       ],
       directory,
     )
@@ -343,6 +384,13 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       const selected = [...desired.values()].filter((item) => matches(target, item.plugin.id))
       if (selected.length || target === "*" || target.endsWith(".*") || target.startsWith("vaxon.")) {
         for (const item of selected) item.enabled = true
+        continue
+      }
+
+      // [lean]
+      if (source.held) {
+        const kept = Object.values(store.registrations).find((registration) => registration.target === target)
+        if (kept) desired.set(kept.plugin.id, toDesired(kept))
         continue
       }
 
@@ -553,6 +601,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       },
     ),
   )
+  // [lean] a yes loads the project's plugins without a restart
+  if (project) onCleanup(project.trust.subscribe(() => void enqueue(reconcile).catch(() => undefined)))
   const syncServerPlugins = () =>
     client.api.plugin
       .list({ location: data.location.default() })

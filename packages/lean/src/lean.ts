@@ -53,6 +53,8 @@ export interface Lean {
   readonly folders: Folders
   /** The settings in force now; read them when they are needed, never keep them. */
   readonly settings: () => Settings
+  /** The same with `{env:NAME}` and `{file:...}` as written. Whatever is shown or stored takes these. */
+  readonly shown: () => Settings
   /** Every change of the settings from now on. */
   readonly changes: Stream.Stream<Settings>
   /** Other features. One that is off answers with nothing. Read it at the time of use: `lean.services.log.write(...)`. */

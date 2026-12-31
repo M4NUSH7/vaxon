@@ -4,7 +4,8 @@ import { allThemes, getVaxonTheme, isThemeSource, parseTheme, type ThemeDocument
 import { ansiToRgba } from "../theme/color"
 import { discoverThemes } from "../theme/discovery"
 import { generateSystem, terminalMode } from "../theme/system"
-import { configDirectories } from "../util/config-directories"
+import { configDirectories, foreignDirectories } from "../util/config-directories"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 import { dedupeWith } from "effect/Array"
 import type { EntryKind, RunTuiConfig } from "./types"
 
@@ -320,9 +321,29 @@ async function themeSource(
 ): Promise<ThemeDocumentSource> {
   if (name === "system" && colors) return generateSystem(colors, mode)
   const { Global } = await import("@vaxon/util/global")
-  const custom = await discoverThemes(
-    configDirectories(process.env.VAXON_CONFIG_DIR ?? Global.Path.config, process.cwd()),
-  )
+  const config = process.env.VAXON_CONFIG_DIR ?? Global.Path.config
+  const custom = await customThemes(configDirectories(config, process.cwd()), config, Global.Path.home)
   const source = custom[name] ?? allThemes()[name] ?? getVaxonTheme()
   return isThemeSource(source) ? source : getVaxonTheme()
+}
+
+// Themes of a project as they were when the yes was read; a later change waits for the next start.
+const approved = new Map<string, Record<string, unknown>>()
+
+// [lean] stock: discoverThemes(directories)
+async function customThemes(directories: string[], config: string, home: string) {
+  const loads = LeanTrustLine.loads(process.cwd())
+  if (loads === "stock") return discoverThemes(directories)
+  const foreign = await foreignDirectories(directories, config, home)
+  const result: Record<string, unknown> = {}
+  for (const directory of directories) {
+    if (!foreign.includes(directory)) {
+      Object.assign(result, await discoverThemes([directory]))
+      continue
+    }
+    if (loads !== "yes") continue
+    if (!approved.has(directory)) approved.set(directory, await discoverThemes([directory]))
+    Object.assign(result, approved.get(directory))
+  }
+  return result
 }

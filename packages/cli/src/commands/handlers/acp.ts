@@ -9,6 +9,7 @@ import { ACP } from "../../acp/agent"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Standalone } from "../../services/standalone"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 
 export default Runtime.handler(
   Commands.commands.acp,
@@ -23,6 +24,12 @@ export default Runtime.handler(
     }
     process.env.VAXON_CLIENT = "acp"
     const endpoint = yield* Standalone.start()
+    // [lean] editors show or log the errors of an agent; its other output is the protocol
+    void LeanTrustLine.write(
+      { url: endpoint.url, headers: Service.headers(endpoint) },
+      process.cwd(),
+      AbortSignal.timeout(30_000),
+    )
     const client = yield* Vaxon.make({ baseUrl: endpoint.url }).pipe(
       Effect.provideServiceEffect(
         HttpClient.HttpClient,

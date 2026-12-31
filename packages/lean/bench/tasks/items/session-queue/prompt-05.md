@@ -1,0 +1,1 @@
+5. After `options.attempts` failed attempts (default 3) the job goes to the dead list; `dead()` returns `{ id, payload, reason }` with the last reason. `revive(id)` puts it back with all its attempts.

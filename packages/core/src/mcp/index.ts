@@ -1,5 +1,6 @@
 export * as Mcp from "./index.js"
 
+import { Event } from "@vaxon/schema/config"
 import type { ConfigIdentity } from "@vaxon/schema/config/identity"
 import { Mcp } from "@vaxon/schema/mcp"
 import { McpEvent } from "@vaxon/schema/mcp-event"
@@ -113,6 +114,8 @@ export class ToolCallError extends Schema.TaggedError<ToolCallError>()("MCP.Tool
 type ServerEntry = {
   readonly config: Mcp.ServerConfig
   readonly target: Result.Result<McpTarget.Target, McpError.InvalidConfigError>
+  readonly refused: boolean // [lean] its environment could not be cleaned; connect() tries that again
+  readonly cleaned: boolean // [lean] it started while keys are removed
   phase: McpLifecycle.Phase
   readonly startup: Latch.Latch
   readonly connection: McpConnection.Connection
@@ -919,7 +922,13 @@ export const layer = (options?: Options) =>
               : { ...config, environment: environment as Record<string, string> },
           ),
           // The server then shows as failed with this reason, and the others start.
-          Effect.mapError((error) => new McpError.InvalidConfigError({ server, message: error.message })),
+          Effect.mapError(
+            (error) =>
+              new McpError.InvalidConfigError({
+                server,
+                message: `${error.message}. Repair the settings, then connect the server again`,
+              }),
+          ),
           Effect.result,
         )
       })
@@ -1066,6 +1075,8 @@ export const layer = (options?: Options) =>
         const entry: ServerEntry = {
           config,
           target,
+          refused: Result.isFailure(launched), // [lean]
+          cleaned: Result.isSuccess(launched) && launched.success !== config, // [lean]
           identity,
           phase: { _tag: "Starting", started, settled: Latch.makeUnsafe() },
           startup: Latch.makeUnsafe(),
@@ -1144,7 +1155,11 @@ export const layer = (options?: Options) =>
         if (entry.integrationID !== previous) yield* bus.publish(McpEvent.StatusChanged, { server: name })
       })
 
-      const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: Mcp.ServerConfig) {
+      const replaceServer = Effect.fnUntraced(function* (
+        name: ServerName,
+        serverConfig: Mcp.ServerConfig,
+        disabled = serverConfig.disabled, // [lean] a server disconnected by hand stays so in recleaned()
+      ) {
         const previous = entries.get(name)
         if (previous) yield* disposeServer(name, previous)
         const launched = yield* cleaned(name, serverConfig)
@@ -1153,7 +1168,7 @@ export const layer = (options?: Options) =>
         yield* Effect.gen(function* () {
           yield* register(name, entry)
           yield* load(name, entry)
-          if (serverConfig.disabled) {
+          if (disabled) {
             advance(entry, { _tag: "Disabled" })
             yield* bus.publish(McpEvent.StatusChanged, { server: name })
             return
@@ -1171,7 +1186,7 @@ export const layer = (options?: Options) =>
       })
 
       const removeServer = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
-        yield* disposeServer(name, entry)
+        yield* disposeServer(name, entries.get(name) ?? entry) // [lean] connect() may have replaced it meanwhile
         // Credentials are keyed by name + URL and intentionally survive removal for a later re-add.
         entries.delete(name)
         yield* bus.publish(McpEvent.StatusChanged, { server: name })
@@ -1380,6 +1395,27 @@ export const layer = (options?: Options) =>
         }
       })
 
+      // [lean] a local server keeps the environment it started with, so it starts again when key removal goes on or off
+      const recleaned = Effect.fnUntraced(function* () {
+        yield* lean.refresh
+        yield* Effect.forEach(
+          Array.from(entries.keys()),
+          (name) =>
+            Effect.gen(function* () {
+              const entry = entries.get(name)
+              if (entry?.config.type !== "local" || entry.refused) return
+              if (entry.cleaned === lean.settings().keys.enabled) return
+              yield* replaceServer(name, entry.config, McpLifecycle.disabled(entry.phase))
+            }).pipe(locks.withLock(name)),
+          { concurrency: "unbounded", discard: true },
+        )
+      })
+      fork(
+        bus
+          .subscribe(Event.Updated)
+          .pipe(Stream.runForEach(() => reconcileLock.withPermit(recleaned()).pipe(Effect.ignoreCause({ log: true })))),
+      )
+
       // Bring a server online (or back to needs_auth) when its integration's credential changes, so an
       // OAuth login takes effect without a restart. Only fires for the integrations we registered.
       // Every server that uses one identity follows its sign-in.
@@ -1456,7 +1492,10 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
-              yield* restart(entry)
+              // [lean] the settings may be repaired by now; a replaced server starts by itself unless it is disabled
+              if (entry.refused) yield* replaceServer(name, entry.config)
+              if (entry.refused && !entry.config.disabled) return
+              yield* restart(yield* requireServer(name))
             }).pipe(locks.withLock(name)),
           )
         }),
