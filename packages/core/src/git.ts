@@ -10,6 +10,7 @@ import { AppProcess } from "@vaxon/util/process"
 import { makeGlobalNode } from "@vaxon/util/effect/app-node"
 import { FileDiff } from "@vaxon/schema/file-diff"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
+import { LeanGit } from "./lean-git.js"
 import { VcsPatch } from "./vcs/patch.js"
 import { gitExecutable } from "./util/git-executable.js"
 
@@ -399,14 +400,14 @@ const layer = Layer.effect(
       args: string[],
       options?: RepositoryOptions,
     ) =>
-      proc
-        .run(
-          spawnGit(repository.worktree, repositoryArgs(repository, args), {
-            env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
-          }),
-          { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
-        )
-        .pipe(Effect.mapError(spawnFailure(operationName, repository.worktree)))
+      spawnGit(repository.worktree, repositoryArgs(repository, args), {
+        env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
+      }).pipe(
+        Effect.flatMap((command) =>
+          proc.run(command, { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes }),
+        ),
+        Effect.mapError(spawnFailure(operationName, repository.worktree)),
+      )
 
     const repositoryOperation = Effect.fnUntraced(function* (
       operationName: OperationError["operation"],
@@ -1381,13 +1382,12 @@ const layer = Layer.effect(
       worktreeDirectory?: AbsolutePath,
       cwd = repository.worktree,
     ) {
-      const result = yield* proc
-        .run(spawnGit(cwd, args, { stdin: "ignore" }))
-        .pipe(
-          Effect.mapError(
-            (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
-          ),
-        )
+      const result = yield* spawnGit(cwd, args, { stdin: "ignore" }).pipe(
+        Effect.flatMap((command) => proc.run(command)),
+        Effect.mapError(
+          (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
+        ),
+      )
       if (result.exitCode === 0) return result.stdout.toString("utf8")
       const message = result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim() || "Git failed"
       return yield* new WorktreeError({
@@ -1499,27 +1499,31 @@ function spawnGit(
   args: string[],
   options?: { readonly env?: Record<string, string>; readonly stdin?: "ignore" },
 ) {
-  return ChildProcess.make(gitExecutable(), args, {
-    cwd,
-    ...(options?.env === undefined ? {} : { env: options.env }),
-    extendEnv: true,
-    ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+  return Effect.gen(function* () {
+    // [lean] without the keys of model providers, and without the programs of a project that is only being found
+    const barred = yield* LeanGit.Barred
+    const env = yield* LeanGit.environment(cwd, barred ? { ...options?.env, ...LeanGit.BARRIER.env } : options?.env)
+    return ChildProcess.make(gitExecutable(), barred ? [...LeanGit.BARRIER.flags, ...args] : args, {
+      cwd,
+      ...(env === undefined ? {} : { env }),
+      extendEnv: true,
+      ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+    })
   })
 }
 
 function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return proc
-    .run(spawnGit(cwd, args, { stdin: "ignore" }))
-    .pipe(
-      Effect.map(
-        (result) =>
-          ({
-            exitCode: result.exitCode,
-            text: result.stdout.toString("utf8"),
-            stderr: result.stderr.toString("utf8"),
-          }) satisfies Result,
-      ),
-    )
+  return spawnGit(cwd, args, { stdin: "ignore" }).pipe(
+    Effect.flatMap((command) => proc.run(command)),
+    Effect.map(
+      (result) =>
+        ({
+          exitCode: result.exitCode,
+          text: result.stdout.toString("utf8"),
+          stderr: result.stderr.toString("utf8"),
+        }) satisfies Result,
+    ),
+  )
 }
 
 function isNotDirectory(error: PlatformError.PlatformError) {

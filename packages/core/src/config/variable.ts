@@ -22,6 +22,8 @@ type SubstituteInput = ParseSource & {
   env?: Record<string, string | undefined>
   /** Collects the resolved path of every {file:path} the text reads. */
   references?: Set<string>
+  /** [lean] Whether the file that a reference leads to must stay unread; gets its path and the reference as written. */
+  refuse?: (resolved: string, reference: string) => boolean
 }
 
 const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean) =>
@@ -86,6 +88,15 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
 
     const filePath = replaceEnv(match[1], input.env, false)
     const resolvedPath = path.resolve(configDir, FSUtil.expandHome(filePath, Global.Path.home))
+    // [lean] the path is not in the warning: it can hold the value of a variable
+    if (input.refuse?.(resolvedPath, token)) {
+      yield* Effect.logWarning("config file reference leads to a network path and is not read", {
+        source: configSource,
+        reference: token,
+      })
+      cursor = index + token.length
+      continue
+    }
     input.references?.add(resolvedPath)
     // Like a missing {env:VAR}, a missing or unreadable file substitutes empty so one stale secret
     // reference cannot take down every Location that loads this config.

@@ -1,0 +1,3 @@
+Finish `retry(work, options)` in `src/retry.js`; callers report that it hammers failing services and cannot be stopped.
+
+`options` is `{ attempts, baseMs, maxMs, sleep, shouldRetry, signal }`. `work(attempt)` gets 1 for the first try. There are at most `attempts` tries in total. The wait after failed try n is `baseMs * 2 ** (n - 1)`, never more than `maxMs`, done with `await sleep(ms)`. There is no wait after the last try. When `shouldRetry(error)` (optional) returns false, that error is thrown at once. When `signal` (optional) is aborted before a try or during a wait, reject with `signal.reason` and start no further try, even if the wait never ends. The error finally thrown is the last one from `work`.

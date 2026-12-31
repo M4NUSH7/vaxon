@@ -23,7 +23,12 @@ import { ACPTurn } from "./turn"
 type HandlerContext<Params> = AgentHandlerContext<Params> & { readonly requestId?: JsonRpcId }
 
 // Untraced so request spans parent to the caller's span instead of a setup span that has already ended.
-export const connect = Effect.fnUntraced(function* (client: VaxonClient, stream: Stream) {
+export const connect = Effect.fnUntraced(function* (
+  client: VaxonClient,
+  stream: Stream,
+  // [lean] told the folder of each session that is created or loaded
+  opened?: (directory: string) => void,
+) {
   const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
   const catalog = yield* ACPCatalog.make(client)
   // Requests can dispatch before the service below is built.
@@ -127,7 +132,7 @@ export const connect = Effect.fnUntraced(function* (client: VaxonClient, stream:
   )
   const acp = ACPConnection.make(app, stream)
   const connection = acp.connection
-  const sessions = yield* ACPSessions.make({ client, connection, catalog })
+  const sessions = yield* ACPSessions.make({ client, connection, catalog, opened })
   const capabilities = yield* Ref.make(ACPCapabilities.parse(undefined))
   const turn = yield* ACPTurn.make({ client, connection, sessions, catalog, capabilities })
   yield* Deferred.succeed(ready, {

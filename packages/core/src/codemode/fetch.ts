@@ -152,7 +152,17 @@ const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 const apiMethods = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"])
 
-const strippedApiHeaders = ["authorization", "cookie", "host", "origin"]
+// [lean] the model's own fetch cannot say that a person picked a model or typed a message, nor who it is itself
+const sessionHeader = "x-vaxon-code-mode-session"
+const strippedApiHeaders = [
+  "authorization",
+  "cookie",
+  "host",
+  "origin",
+  "x-vaxon-picked-model",
+  "x-vaxon-message-id",
+  sessionHeader,
+]
 const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 const isSessionWrite = (method: string, pathname: string) =>
@@ -274,6 +284,8 @@ const fetchVaxon = (url: string, init: Init) =>
       catch: (error) => (error instanceof TypeError ? error : new TypeError(String(error))),
     })
     strippedApiHeaders.forEach((name) => headers.delete(name))
+    // [lean] these routes belong to no session, so the server is told whose settings decide about the call
+    if (/^\/api\/experimental\/generate(\/|$)/.test(target.pathname)) headers.set(sessionHeader, execution.sessionID)
     const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
     const sessionWrite = isSessionWrite(method, target.pathname)
     const worktreeWrite = (method === "POST" || method === "DELETE") && target.pathname === "/api/worktree"

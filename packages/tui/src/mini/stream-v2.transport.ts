@@ -1,4 +1,5 @@
 import * as SessionTurn from "@vaxon/util/session-turn"
+import { LeanChecksRpc } from "@vaxon/lean/checks/rpc"
 import { LeanMini } from "@vaxon/lean/mini"
 import { LeanPick } from "@vaxon/lean/pick"
 import { LeanTyped } from "@vaxon/lean/typed"
@@ -1084,6 +1085,12 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       return
     }
     input.trace?.write("recv.event", event)
+    // [lean] the result of the project's checks: shown to the person, not a message of the session
+    if ((event.type as string) === LeanChecksRpc.RECEIPT) {
+      const text = (event.data as unknown as { line: string }).line
+      write([{ kind: "system", source: "system", messageID: event.id, partID: "receipt", text, phase: "start" }])
+      return
+    }
     subagents.main(client, event, attempt.signal)
     if (event.type === "session.renamed") {
       input.onSessionTitle?.(event.data.title)

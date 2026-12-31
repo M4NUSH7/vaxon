@@ -3,11 +3,15 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Fiber, Layer, Stream } from "effect"
+import type { ChildProcess } from "effect/process"
 import { LayerNode } from "@vaxon/util/effect/layer-node"
 import { FSUtil } from "@vaxon/util/fs-util"
+import { Global } from "@vaxon/util/global"
 import { AppProcess } from "@vaxon/util/process"
 import { Bus } from "@vaxon/core/bus"
+import { Config } from "@vaxon/core/config"
 import { Environment } from "@vaxon/core/environment/index"
+import { Lean } from "@vaxon/core/lean"
 import { Location } from "@vaxon/core/location"
 import { AbsolutePath } from "@vaxon/core/schema"
 import { Vcs } from "@vaxon/core/vcs"
@@ -21,12 +25,65 @@ import { host } from "./plugin/host"
 
 const describeHg = Bun.which("hg") ? describe : describe.skip
 
-const provide = (directory: string) =>
+/** How a folder stands with the user: a question is `open`, was `answered`, or was `never` asked; `off` and `stock` ask nobody. */
+type Yes = "open" | "answered" | "never" | "off" | "stock"
+const trusting = (directory: string, yes: Yes) => {
+  const data = path.join(directory, "..", `${path.basename(directory)}-data`)
+  return [
+    Global.node.replace(Global.layerWith({ data })),
+    Lean.node.replace(
+      Layer.succeed(Lean.Service, { settings: () => ({ trust: { enabled: yes !== "off" } }) } as never),
+    ),
+    Config.node.replace(
+      Layer.effect(
+        Config.Service,
+        Effect.gen(function* () {
+          const config = yield* Config.Service
+          if (yes === "stock") return config
+          yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(data, { recursive: true, force: true })))
+          yield* Effect.promise(async () => {
+            await fs.mkdir(data, { recursive: true })
+            if (yes !== "answered") return
+            await fs.writeFile(path.join(data, "trust.json"), JSON.stringify({ [await fs.realpath(directory)]: ["a"] }))
+          })
+          const question = Effect.succeed(yes === "open" ? ({ hash: "b" } as never) : undefined)
+          return { ...config, trust: { question } as never }
+        }),
+      ).pipe(Layer.provide(Config.testLayer())),
+    ),
+  ]
+}
+
+const provide = (directory: string, yes: Yes = "stock", calls?: ChildProcess.CommandOptions[]) =>
   Effect.provide(
     LayerNode.compile(
-      LayerNode.group([Vcs.node, Bus.node, Environment.node, Location.node, AppProcess.node, FSUtil.node]),
+      LayerNode.group([
+        Vcs.node,
+        Bus.node,
+        Config.node,
+        Environment.node,
+        Global.node,
+        Lean.node,
+        Location.node,
+        AppProcess.node,
+        FSUtil.node,
+      ]),
       {
         replacements: [
+          ...trusting(directory, yes),
+          ...(calls
+            ? [
+                AppProcess.node.replace(
+                  Layer.succeed(AppProcess.Service, {
+                    run: (command: ChildProcess.StandardCommand) =>
+                      Effect.sync(() => {
+                        calls.push(command.options)
+                        return { exitCode: 0, stdout: Buffer.from(""), stderr: Buffer.from("") }
+                      }),
+                  } as never),
+                ),
+              ]
+            : []),
           Location.node.replace(
             Layer.succeed(
               Location.Service,
@@ -89,6 +146,39 @@ it.live("Mercurial rejects unsupported review modes and bases without requiring 
     }).pipe(provide(directory)),
   ),
 )
+
+/** The variables of every hg call for the status, the diff and the branch. */
+const variables = (yes: Yes) =>
+  withTmp((directory) => {
+    const calls: ChildProcess.CommandOptions[] = []
+    return Effect.gen(function* () {
+      const vcs = yield* Vcs.Service
+      const context = host()
+      yield* VcsHgPlugin.Plugin.effect({
+        ...context,
+        vcs: { ...context.vcs, transform: vcs.transform, reload: vcs.reload },
+      })
+      yield* vcs.status()
+      yield* vcs.diff("working")
+      yield* vcs.diff("branch")
+      expect(calls.length).toBeGreaterThan(4)
+      return calls.map((options) => options.env)
+    }).pipe(provide(directory, yes, calls))
+  })
+
+for (const yes of ["open", "never"] as const)
+  it.live(`Mercurial leaves out the settings of the repository before the yes: ${yes}`, () =>
+    Effect.gen(function* () {
+      for (const env of yield* variables(yes)) expect(env).toEqual({ HGPLAIN: "1", HGRCSKIPREPO: "1" })
+    }),
+  )
+
+for (const yes of ["answered", "off", "stock"] as const)
+  it.live(`Mercurial takes the settings of the repository as in stock: ${yes}`, () =>
+    Effect.gen(function* () {
+      for (const env of yield* variables(yes)) expect(env).toStrictEqual({ HGPLAIN: "1" })
+    }),
+  )
 
 describeHg("Vcs mercurial", () => {
   it.live("reports modified, missing, and untracked files", () =>

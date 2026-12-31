@@ -8,6 +8,7 @@ import { ConfigProvider } from "@vaxon/schema/config/provider"
 import { Money } from "@vaxon/schema/money"
 import { Effect } from "effect"
 import { Config } from "../../config.js"
+import { Lean } from "../../lean.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { Variant } from "../../variant.js"
@@ -17,7 +18,7 @@ import { ConfigEntryObserver } from "./entry-observer.js"
 export const Plugin = define({
   id: "vaxon.config.provider",
   effect: Effect.fn(function* (ctx) {
-    const config = yield* Config.Service
+    const config = yield* Lean.priced(yield* Config.Service) // [lean] a project sets no price for a model of the user
     const loaded = yield* ConfigEntryObserver.observe(
       config,
       ctx.event,

@@ -1116,9 +1116,48 @@ describe("runNonInteractivePrompt", () => {
         settled(),
       ],
     })
-    expect(sdk.permission.reply).toHaveBeenCalledWith({ sessionID: "ses_1", requestID: "per_normal", decision: "once" })
+    expect(sdk.permission.reply).toHaveBeenCalledWith(
+      { sessionID: "ses_1", requestID: "per_normal", decision: "once" },
+      { headers: { "x-vaxon-answered": "automatic" } },
+    )
     expect(sdk.permission.reply).toHaveBeenCalledWith(
       expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
     )
   })
+})
+
+describe("the result of the checks", () => {
+  const receipt = (sessionID: string, line: string) =>
+    ({ id: "evt_receipt", created: 0, type: "rpc.vaxon.checks.receipt", data: { sessionID, line } }) as never as V2Event
+  const turn = (inboxID: string) => [
+    prompted(inboxID),
+    receipt("ses_other", "Checks: PROVEN"),
+    receipt("ses_1", "Checks: UNPROVEN"),
+    settled(),
+  ]
+
+  for (const format of ["default", "json"] as const)
+    test(`goes to the error output only, with --format ${format}`, async () => {
+      const result = await capture({ format, turn })
+      expect(result.stderr).toContain("Checks: UNPROVEN")
+      expect(result.stderr).not.toContain("Checks: PROVEN")
+      expect(result.stdout).not.toContain("Checks:")
+      expect(process.exitCode).toBe(0)
+    })
+
+  for (const [auto, headers] of [
+    [true, { "x-vaxon-answered": "automatic" }],
+    [false, undefined],
+  ] as const)
+    test(`${auto ? "an automatic approval carries" : "a rejection has no"} mark`, async () => {
+      const asked = {
+        id: "evt_asked",
+        created: 0,
+        type: "permission.asked",
+        data: { id: "per_1", sessionID: "ses_1", action: "edit", resources: ["a"] },
+      } as never as V2Event
+      const result = await capture({ auto, turn: (inboxID) => [prompted(inboxID), asked, settled()] })
+      expect(result.sdk.permission.reply).toHaveBeenCalledTimes(1)
+      expect((result.sdk.permission.reply as ReturnType<typeof mock>).mock.calls[0]![1]).toEqual(headers && { headers })
+    })
 })

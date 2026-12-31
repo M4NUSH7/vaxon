@@ -1,0 +1,3 @@
+Listeners are sometimes skipped or run twice. Fix `createEmitter()` in `src/emitter.js`.
+
+`on(name, fn)` and `once(name, fn)` return a function that removes exactly that registration; `off(name, fn)` removes the most recent registration of `fn`, `once` ones included. The same function may be registered several times. `emit(name, value)` calls the listeners that were registered when it started, in order: adding or removing during an emit only affects later emits. A `once` listener runs at most once, even when it emits the same name again from inside. A listener that throws does not stop the others; after all have run, `emit` throws the one error, or an `AggregateError` of several. `count(name)` says how many are registered.

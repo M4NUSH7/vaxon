@@ -74,6 +74,7 @@ import { DialogStatus } from "./component/dialog-status"
 import { DialogConfig } from "./component/dialog-config"
 import { DialogDebug } from "./component/dialog-debug"
 import { DialogHighlights } from "./component/dialog-highlights"
+import { useTrustQuestion } from "./component/dialog-trust"
 import { claim } from "./util/highlights"
 import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
@@ -101,7 +102,7 @@ import { Config, ConfigProvider, useConfig } from "./config"
 import { newSessionLocation } from "./config/new-session-location"
 import { UpdateNotificationProvider, useUpdateNotification, type UpdateSource } from "./context/update-notification"
 import { PluginProvider, usePlugin, type PackageSource } from "./plugin/context"
-import { localPluginDirectories } from "./plugin/discovery"
+import { createProjectTrust, splitPluginDirectories } from "./plugin/discovery"
 import { PluginRoute, Slot } from "./plugin/render"
 import { CommandPaletteDialog } from "./component/command-palette"
 import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/keymap"
@@ -234,7 +235,9 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     Effect.catch(() => Effect.tryPromise(() => api.location.get())),
   )
   const directory = location.directory
-  const pluginDirectories = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global.config))
+  const plugins = yield* Effect.promise(() => splitPluginDirectories(process.cwd(), global.config, global.home))
+  // [lean] called below the connection: whether the project's plugins and themes have a yes
+  const trust = () => createProjectTrust(useClient(), process.cwd(), input.server.local)
   const mediaDirectory = path.join(global.cache, "media")
   const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
   const managed = input.server.service
@@ -416,7 +419,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                       <SessionTerminalsProvider>
                                                         <ThemeProvider
                                                           mode={mode}
-                                                          source={createThemeSource(global.config)}
+                                                          source={createThemeSource(
+                                                            global.config,
+                                                            global.home,
+                                                            trust(),
+                                                          )}
                                                         >
                                                           <ThemeErrorToast />
                                                           <ClientMcp />
@@ -435,7 +442,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                               <MediaProvider directory={mediaDirectory}>
                                                                                 <PluginProvider
                                                                                   packages={input.packages}
-                                                                                  directories={pluginDirectories}
+                                                                                  directories={plugins.directories}
+                                                                                  project={{
+                                                                                    ...plugins.project,
+                                                                                    trust: trust(),
+                                                                                  }}
                                                                                 >
                                                                                   <App />
                                                                                 </PluginProvider>
@@ -800,6 +811,9 @@ function App() {
       })
       .catch(toast.error)
   })
+
+  // [lean] a project's own settings load only after a yes
+  useTrustQuestion()
 
   const connected = useConnected()
   const appCommands = createMemo(() =>

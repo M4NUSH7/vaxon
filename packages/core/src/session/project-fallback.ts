@@ -12,6 +12,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
+import { LeanGit } from "../lean-git.js"
 import { Location } from "../location.js"
 import { Project } from "../project.js"
 import { AbsolutePath } from "../schema.js"
@@ -243,8 +244,11 @@ const runRemoteGit = (
 ): Effect.Effect<Option.Option<{ readonly exitCode: number; readonly stdout: string }>> =>
   Effect.scoped(
     Effect.gen(function* () {
+      // [lean] without the keys of model providers
+      const env = yield* LeanGit.environment(directory)
       const handle = yield* environment.spawner.spawn(
         ChildProcess.make("git", ["-C", directory, ...args], {
+          ...(env && { env }),
           extendEnv: true,
           stdin: "ignore",
         }),

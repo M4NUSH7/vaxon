@@ -7,6 +7,10 @@ import type { Asked, Entry, Kind, Line, Option, Outcome, Point, Receipt, Source,
 /** One session as the list shows it: a row of the `sessions` table. */
 export interface SessionSummary {
   readonly id: string
+  /** The session whose agent started this one. */
+  readonly parent?: string
+  /** The agent the session began with. */
+  readonly agent?: string
   readonly file: string
   readonly title: string
   readonly startedAt: number
@@ -124,6 +128,17 @@ export interface Candidate {
   readonly connected: boolean
   /** How full the tightest window of a subscription is, 0 to 1; missing for a paid key. */
   readonly allowanceUsed?: number
+  /** What rewriting the running conversation into this model's cache costs. */
+  readonly switchUsd?: number
+}
+
+// [SOT:seam:sign-in] a provider signed in without a key, whose models without a price are a subscription
+export interface SignIn {
+  readonly providerID: string
+  /** With `used` 0 it is an allowance of the host that nothing fills. */
+  readonly window: "rolling"
+  readonly used: number
+  readonly signIn: true
 }
 
 export interface Task {
@@ -138,6 +153,7 @@ export interface Task {
 
 export interface ChoiceInput {
   readonly task: Task
+  /** With the strong model among them: without it nobody checked that one, so both rules stop. */
   readonly candidates: readonly Candidate[]
   readonly strong: string
   readonly allowed?: readonly string[]
@@ -153,20 +169,20 @@ export interface Shortlist {
   /** At most `shortlist` candidates in a fixed order. */
   readonly options: readonly Candidate[]
   readonly excluded: readonly Option[]
-  /** Set when no question is needed: a risk path, a spent budget, one candidate. */
+  /** Set when no question is needed: a risk path, a spent budget, or the strong model as the only option. */
   readonly decided?: { readonly model: string; readonly why: string }
-  /** Set when the user has to be asked, because no model fits the budget. */
+  /** Set when the user has to be asked: no model fits, and the strong one cannot take the task or was not checked. */
   readonly stop?: string
 }
 
 // [SOT:seam:choice] pure rules without any call; implemented by the router's choice part
 export interface Choice {
   readonly shortlist: (input: ChoiceInput) => Shortlist
-  /** The option with the lowest expected cost among those above the lowest accepted chance, else the strong model. */
+  /** The cheapest option with an accepted chance, else the strong model; `stop` is set when that one needs the user's word. */
   readonly pick: (
     input: ChoiceInput,
     weights: ReadonlyMap<string, number>,
-  ) => { readonly model: string; readonly why: string }
+  ) => { readonly model: string; readonly why: string; readonly stop?: string }
 }
 
 export interface Score {
@@ -195,6 +211,8 @@ export interface Route {
   readonly risk: "normal" | "high"
   readonly at: number
   readonly decisionId?: string
+  /** The models that were left out for want of a price or a score. */
+  readonly leftOut?: string
 }
 
 // [SOT:seam:router] what the router chose; implemented by the router's attach part
@@ -267,13 +285,18 @@ export interface Fact {
   readonly createdAt: number
 }
 
+/** Whether a fact can be used as it is. A script decides it, never a model. */
+export type Mark = { readonly mark: "use" } | { readonly mark: "check again"; readonly reason: string }
+export type MarkedFact = Fact & Mark
+
 export type Proposal = Omit<Fact, "id" | "replaces" | "decisionId" | "createdAt">
 
 export type Stored =
   | { readonly result: "stored"; readonly id: string }
   | {
       readonly result: "rejected"
-      readonly reason: "no_quote" | "too_long" | "secret" | "repeat" | "bad_category" | "no_source"
+      /** `no_decision`: nobody could decide, so the same proposal may be made again; every other reason is final. */
+      readonly reason: "no_quote" | "too_long" | "secret" | "repeat" | "bad_category" | "no_source" | "no_decision"
     }
 
 export interface MemoryState {
@@ -286,14 +309,22 @@ export interface MemoryState {
 
 // [SOT:seam:memory] facts of this project; implemented by the memory store
 export interface Memory {
-  /** At most `return_max` facts in force, chosen with the decision model; `conflicting` ones contradict each other. */
+  /**
+   * At most `return_max` facts in force, chosen with the decision model; `conflicting` ones contradict each other. With
+   * `ids` it returns the facts in force with these ids, without a search or a decision.
+   */
   readonly find: (query: {
     readonly session: string
     readonly agent: string
     readonly text: string
-  }) => Effect.Effect<{ readonly facts: readonly Fact[]; readonly conflicting: readonly (readonly [string, string])[] }>
+    readonly ids?: readonly string[]
+  }) => Effect.Effect<{
+    readonly facts: readonly MarkedFact[]
+    readonly conflicting: readonly (readonly [string, string])[]
+  }>
   /** Checks a proposal and stores it. Only the memory agent and its scripts may call this; no tool leads here. */
   readonly propose: (proposal: Proposal) => Effect.Effect<Stored>
+  readonly reject?: (refusal: { session: string; reason: string; text: string }) => Effect.Effect<void>
   /** Facts related to a text without a decision, for the writer. */
   readonly related: (text: string, limit: number) => Effect.Effect<readonly Fact[]>
   /** Up to which `seq` the writer has read a session. */

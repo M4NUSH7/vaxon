@@ -1,5 +1,5 @@
 import path from "node:path"
-import { stat } from "node:fs/promises"
+import { realpath, stat } from "node:fs/promises"
 
 export function configDirectories(config: string, cwd: string) {
   return [...new Set([config, ...ancestors(cwd).map((directory) => path.join(directory, ".vaxon"))])]
@@ -10,6 +10,31 @@ export function projectConfigDirectories(project: string, cwd: string) {
   return directories
     .slice(directories.indexOf(path.resolve(project)))
     .map((directory) => path.join(directory, ".vaxon"))
+}
+
+/**
+ * The folders that wait for a yes. By the rule of the engine the user's own never do: the settings folder, and what lies
+ * directly in the home folder.
+ */
+// [lean] stock loads them all
+export async function foreignDirectories(directories: readonly string[], config: string, home: string) {
+  const real = (item: string) => realpath(item).catch(() => path.resolve(item))
+  const [settings, own] = await Promise.all([real(config), real(home)])
+  const foreign = await Promise.all(
+    directories.map(async (item) => {
+      const parent = await real(path.dirname(item))
+      return (
+        parent !== own && !contains(settings, path.join(parent, path.basename(item))) && (await real(item)) !== settings
+      )
+    }),
+  )
+  return directories.filter((_, index) => foreign[index])
+}
+
+/** Whether `item` is `folder` or lies below it. */
+export function contains(folder: string, item: string) {
+  const relative = path.relative(folder, item)
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
 export async function localProjectDirectory(cwd: string) {

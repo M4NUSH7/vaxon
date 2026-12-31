@@ -60,6 +60,7 @@ export const Plugin = define({
         sources: [],
         remote: new Map(),
       }
+      let kept: Effect.Success<ReturnType<typeof configuredSource>> | undefined // [lean] what was read last
 
       const publish = (update: Watcher.Update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)
       // The ancestor walk can reach the global file when the location sits
@@ -166,7 +167,8 @@ export const Plugin = define({
       // never makes the whole instruction set unavailable.
       const reconfigure = Effect.fn("ConfigInstructionPlugin.reconfigure")(
         function* () {
-          const entries = yield* config.entries()
+          const { held, entries } = yield* Config.view(config) // [lean] stock: config.entries()
+          if (held && kept) return
           const sources = Array.from(
             new Set(entries.flatMap((entry) => (entry.type === "document" ? (entry.info.instructions ?? []) : []))),
           )
@@ -205,11 +207,14 @@ export const Plugin = define({
 
       const refresh = Effect.fn("ConfigInstructionPlugin.refresh")(
         function* (file?: string) {
+          // [lean] named files that changed after their yes stay out; the answer comes with `config.updated`
+          const last = (yield* Config.view(config)).held ? kept : undefined
           const sources = yield* Effect.all({
             global: isolate("global", globalSource()),
             project: isolate("project", projectSource()),
-            configured: isolate("configured", configuredSource()),
+            configured: last ? Effect.succeed(last) : isolate("configured", configuredSource()),
           })
+          kept = sources.configured
           loaded.current =
             Array.isArray(sources.global) && Array.isArray(sources.project) && Array.isArray(sources.configured)
               ? { type: "available", files: [...sources.global, ...sources.project, ...sources.configured] }

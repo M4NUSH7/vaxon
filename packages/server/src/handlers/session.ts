@@ -91,11 +91,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       const picked = headers["x-vaxon-picked-model"]
       if (picked === undefined) return
       const info = yield* requireSession(sessionID)
-      yield* Plugin.awaitActivation.pipe(
-        Effect.andThen(Lean.Service.use((lean) => lean.pick(sessionID, picked))),
-        instances.provide(info),
-        locationErrors,
-      )
+      yield* Effect.gen(function* () {
+        const lean = yield* Lean.Service
+        if (lean.settings().router.mode === "off") return
+        yield* Plugin.awaitActivation
+        yield* lean.pick(sessionID, picked)
+      }).pipe(instances.provide(info), locationErrors)
     })
     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
       const form = yield* Form.Service

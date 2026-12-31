@@ -4,6 +4,7 @@ import type { Rpc } from "@vaxon/schema/rpc"
 import { Plugin } from "@vaxon/plugin/tui"
 import type { KeymapCommand } from "@vaxon/plugin/tui/context"
 import { createEffect, createSignal, on, onCleanup } from "solid-js"
+import { LeanChecksRpc } from "./checks/rpc.js"
 import { LeanCommands } from "./commands/index.js"
 import { LeanRpc } from "./rpc.js"
 import { at, type Settings, type Source } from "./settings.js"
@@ -49,6 +50,11 @@ export interface Setup {
 export type Register = (tui: Tui) => Setup
 
 const [active, setActive] = createSignal<{ readonly tui: Tui; readonly setup: Setup }>()
+
+const [receipts, setReceipts] = createSignal<Readonly<Record<string, string | undefined>>>({})
+
+/** The result of the checks of the last turn of a session, as one line; nothing while a turn runs. Reactive. */
+export const receipt = (sessionID: string) => receipts()[sessionID]
 
 /** Rows that /settings shows in the group "Lean". */
 export const settingRows = () => active()?.setup.settings() ?? []
@@ -107,6 +113,13 @@ function connect(context: Plugin.Context): Tui {
     if (mine === turn.value) setCurrent(next)
   }
   onCleanup(rpc.events.on("changed", () => void load()))
+  const keep = (sessionID: string, line?: string) => {
+    setReceipts((all) => ({ ...all, [sessionID]: line }))
+  }
+  onCleanup(
+    context.client.rpc(LeanChecksRpc.Definition).events.on("receipt", ({ data }) => keep(data.sessionID, data.line)),
+  )
+  onCleanup(context.data.on("session.execution.started", (event) => keep(event.data.sessionID)))
   onCleanup(context.data.on("server.connected", () => void load()))
   // The engine loads its parts after the connection, so the first question can come too early.
   onCleanup(context.data.on("plugin.updated", () => void load()))
