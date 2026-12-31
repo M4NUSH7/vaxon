@@ -27,10 +27,15 @@ const question = (hash: string, more: Partial<LeanTrust.Question> = {}): LeanTru
 
 const updated = { type: "config.updated", data: {}, location: { directory: "/work/theirs" } } as const
 
-async function launch(first: LeanTrust.Question | null, input: { readonly refuse?: boolean } = {}) {
+async function launch(
+  first: LeanTrust.Question | null,
+  input: { readonly refuse?: boolean; readonly fail?: boolean; readonly width?: number; readonly height?: number } = {},
+) {
   const state = { question: first, asked: 0, allowed: [] as string[] }
   const app = await createAppFixture({
     config: { animations: false },
+    ...(input.width && { width: input.width }),
+    ...(input.height && { height: input.height }),
     fetch: async (url, request) => {
       if (url.pathname === "/api/rpc/vaxon.lean/settings") {
         state.asked++
@@ -42,8 +47,11 @@ async function launch(first: LeanTrust.Question | null, input: { readonly refuse
           },
         })
       }
+      const directory = url.pathname === "/api/location" && url.searchParams.get("location[directory]")
+      if (directory) return json({ directory, project: { id: directory, directory, canonical: directory } })
       if (url.pathname !== "/api/rpc/vaxon.lean/allow") return
       state.allowed.push(((await request.json()) as { input: { hash: string } }).input.hash)
+      if (input.fail) return json({ type: "rpc.unavailable", message: "not now" }, { status: 503 })
       if (!input.refuse) state.question = null
       return json({ output: { allowed: !input.refuse } })
     },
@@ -609,4 +617,114 @@ test("a yes counts only for files that the engine could read on this PC", () => 
   expect(LeanTrust.opens(off, false)).toBe(true)
   expect(LeanTrust.opens({ ...yes, question: question("one") }, true)).toBe(false)
   expect(LeanTrust.opens(yes, true, { VAXON_CONFIG_PROJECT_DISABLE: "1" })).toBe(false)
+})
+
+test("a project with too many files to check says why, and offers no yes", async () => {
+  const { app, state, shows, hides } = await launch(question(LeanTrust.UNCHECKED, { files: [], starts: [] }))
+  await shows("cannot be allowed")
+  const frame = app.captureCharFrame()
+  expect(frame.replace(/[^\w,.]+/g, " ")).toContain("This project has too many files to check")
+  expect(frame).toContain("Open without them")
+  expect(frame).not.toMatch(/\bTrust\s*$/m)
+  app.mockInput.pressTab()
+  app.mockInput.pressEnter()
+  await hides("cannot be allowed")
+  expect(state.allowed).toEqual([])
+})
+
+test("programs that could not all be read say so, and offer no yes", async () => {
+  const { app, shows } = await launch(
+    question(LeanTrust.UNCHECKED, { programs: true, files: [".git/config"], starts: ["Runs diff.external"] }),
+  )
+  await shows("cannot be allowed")
+  const frame = app.captureCharFrame()
+  expect(squeezed(frame)).toContain(squeezed(LeanTrust.UNREAD))
+  expect(squeezed(frame)).toContain("Runsdiff.external")
+  expect(frame).not.toContain("too many files")
+  expect(frame).not.toMatch(/\bTrust\s*$/m)
+})
+
+test("the question about the programs of a repository says what waits for the yes", async () => {
+  const { app, shows } = await launch(
+    question("one", {
+      programs: true,
+      files: [".git/config"],
+      starts: ["Runs filter.lfs.clean of .git/config: git-lfs clean -- %f"],
+    }),
+  )
+  await shows("Trust the programs of this repository?")
+  const frame = app.captureCharFrame().replace(/[^\w,.:%]+/g, " ")
+  expect(frame).toContain("git lfs clean")
+  expect(frame).toContain("Until you say yes, these programs are not started")
+  expect(frame).not.toContain("plugins and themes")
+})
+
+const PROGRAMS = "Trust the programs of this repository?"
+
+test("a no to the programs of one repository is none for another one that names the same", async () => {
+  const same = question("git-one", { programs: true, files: [".git/config"], starts: ["Runs core.hookspath"] })
+  const { app, change, shows, hides } = await launch(same)
+  await shows(PROGRAMS)
+  app.mockInput.pressEnter()
+  await hides(PROGRAMS)
+  await change(same)
+  expect(app.captureCharFrame()).not.toContain(PROGRAMS)
+  await app.mockInput.typeText("/cd /work/second")
+  await shows("/cd /work/second")
+  app.mockInput.pressEscape()
+  app.mockInput.pressEnter()
+  await shows(PROGRAMS)
+})
+
+test("a yes to programs that did not arrive is asked for again", async () => {
+  const same = question("git-one", { programs: true, files: [".git/config"], starts: ["Runs core.hookspath"] })
+  const { app, state, change, shows, hides } = await launch(same, { fail: true })
+  await shows(PROGRAMS)
+  app.mockInput.pressTab()
+  app.mockInput.pressEnter()
+  await hides(PROGRAMS)
+  await until(() => state.allowed.length > 0)
+  await Bun.sleep(300)
+  await change(same)
+  await shows(PROGRAMS)
+})
+
+const squeezed = (frame: string) => frame.replace(/[^\w.,:()`]+/g, "")
+const AFTER = squeezed(
+  "After a yes git works here as usual: hooks, submodules and any other program that this repository names can run too.",
+)
+const AFTER_PROGRAMS = squeezed(
+  "After a yes they run for the status and the diff. Hooks, submodules and fetching stay off there until this project has a yes to settings of its own.",
+)
+
+for (const programs of [false, true])
+  test(`the dialog says what a yes allows, for ${programs ? "programs" : "settings"}`, async () => {
+    const { app, shows } = await launch(question("one", programs ? { programs } : {}))
+    await shows("Open without them")
+    const frame = squeezed(app.captureCharFrame())
+    expect(frame).toContain(programs ? AFTER_PROGRAMS : AFTER)
+    expect(frame).not.toContain(programs ? AFTER : AFTER_PROGRAMS)
+  })
+
+for (const changed of [false, true])
+  test(`a small screen shows both buttons and what a yes allows, ${changed ? "for changed settings" : "at the first question"}`, async () => {
+    const starts = Array.from({ length: 20 }, (_, index) => `Runs the plugin p${index}.ts`)
+    const { app, shows } = await launch(question("one", { starts, changed }), { width: 80, height: 24 })
+    await shows("Open without them")
+    const frame = app.captureCharFrame()
+    expect(squeezed(frame)).toContain(AFTER)
+    const buttons = frame.split("\n").find((line) => line.includes("Open without them"))
+    expect(buttons?.replace("Open without them", "")).toMatch(/\bTrust\b/)
+  })
+
+test("the dialog cuts a long line, says how long it is and where to read it", async () => {
+  const long = `Runs the check ${"y ".repeat(240)}lastword-zebra`
+  const short = `Runs the check ${"z".repeat(100)}`
+  const { app, shows } = await launch(question("one", { files: [], starts: [long, short] }))
+  await shows("Open without them")
+  const frame = squeezed(app.captureCharFrame())
+  expect(frame).toContain(squeezed(`...(${long.length} characters, run \`vaxon trust\` to read all)`))
+  expect(frame).not.toContain("lastwordzebra")
+  expect(frame).toContain(`${squeezed(short)}`)
+  expect(frame).not.toContain(squeezed(`${short}...`))
 })

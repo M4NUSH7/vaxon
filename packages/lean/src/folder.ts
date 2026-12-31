@@ -132,7 +132,8 @@ export function make(lean: Pick<Lean, "folders" | "settings">, moved: (line: str
   function adopt() {
     if (look(path.join(root, ID))) return recognized()
     if (lean.settings().trust.enabled && !approved(lean.folders)) return false
-    if (tracked(root)) return false
+    // Also when git cannot say.
+    if (tracked(root) !== false) return false
     return alone("adopt", () => {
       // A second id would make what another process stored under the first one foreign.
       if (look(path.join(root, ID))) return recognized()
@@ -250,6 +251,8 @@ export function make(lean: Pick<Lean, "folders" | "settings">, moved: (line: str
       const owner = readFileSync(path.join(root, ID), "utf8").trim()
       const note = path.join(known, owner)
       return alone(owner, () => {
+        // A pull can bring only what SQLite keeps beside a database. One that git cannot tell of stays.
+        if (["-journal", "-wal"].some((side) => look(file + side) && tracked(file + side))) databaseAside(file)
         const adopted = readFileSync(note, "utf8") === ADOPTED
         const result = use({ file, owner, adopted, aside: () => databaseAside(file) })
         if (adopted) writeFileSync(note, "")
@@ -276,29 +279,29 @@ export const open = Effect.fnUntraced(function* (lean: Pick<Lean, "folders" | "s
 /** Whether an ignore file is there and says nothing but `*`. */
 const ignored = (file: string) => look(file)?.isFile() === true && /^\*\r?\n?$/.test(readFileSync(file, "utf8"))
 
-/** Whether the user ever allowed settings of this project. */
+/** Whether the user ever allowed settings of this project; a yes to the programs of its repository is none. */
 function approved(folders: Lean["folders"]) {
   try {
     const answers: Record<string, unknown> = JSON.parse(readFileSync(path.join(folders.data, "trust.json"), "utf8"))
     return [realpathSync(folders.project), realpathSync.native(folders.project)].some((project) => {
       const hashes = Object.hasOwn(answers, project) ? answers[project] : undefined
-      return Array.isArray(hashes) && hashes.length > 0
+      return Array.isArray(hashes) && hashes.some((hash) => !String(hash).startsWith(LeanTrust.PROGRAMS))
     })
   } catch {
     return false
   }
 }
 
-/** Whether git has a file of this folder; also when git cannot say. */
-function tracked(root: string) {
-  const parent = path.dirname(root)
+/** Whether git has this file, or a file in this folder; nothing when git cannot say. */
+function tracked(target: string): boolean | undefined {
+  const parent = path.dirname(target)
   for (let folder = parent; !look(path.join(folder, ".git")); folder = path.dirname(folder))
     if (folder === path.dirname(folder)) return false
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => GIT_ENV.includes(name.toUpperCase())))
   // On another system the name may have been written in another case.
-  const args = ["-C", parent, "-c", "core.fsmonitor=false", "ls-files", "-z", "--", `:(icase)${path.basename(root)}`]
+  const args = ["-C", parent, "-c", "core.fsmonitor=false", "ls-files", "-z", "--", `:(icase)${path.basename(target)}`]
   // Not started in the project, where Windows would look for a program of this name first.
   const cwd = path.dirname(process.execPath)
   const ran = spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: GIT_LIMIT_MS, windowsHide: true })
-  return ran.status !== 0 || ran.stdout !== ""
+  return ran.status === 0 ? ran.stdout !== "" : undefined
 }

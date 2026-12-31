@@ -372,6 +372,47 @@ test("a weaker source or an older statement never ends a fact", async () => {
   expect(new Set(list.map((fact) => fact.id))).toEqual(new Set([user, guess, older]))
 })
 
+/** Stores what a passed check showed, at a time. */
+async function checked(memory: Awaited<ReturnType<typeof start>>, text: string, validFrom = 1000) {
+  const id = `check_${memory.lines.length}`
+  memory.say(id, "check", { command: "bun test", level: "full", exit: 0, afterLastChange: true, output: text })
+  const stored = await memory.propose({ text, quote: text, events: [id], trust: "check", category: "fact", validFrom })
+  if (stored.result !== "stored") throw new Error(`refused: ${stored.reason}`)
+  return stored.id
+}
+const ids = async (memory: Awaited<ReturnType<typeof start>>) =>
+  new Set((await memory.run(memory.memory.list())).map((fact) => fact.id))
+
+test("a statement of the user with the time of a passed check does not replace it", async () => {
+  for (const kind of ["replace", "repeat"]) {
+    const memory = await start()
+    const check = await checked(memory, "The port is 4000")
+    memory.model.weigh = (ask) => ({ [`${kind}:${idOf(ask, "The port is 4000")}`]: 1 })
+    const user = await memory.store("The port is 5000", { trust: "user" })
+    expect([kind, await ids(memory)]).toEqual([kind, new Set([check, user])])
+    expect(await memory.run(memory.memory.state())).toMatchObject({ facts: 2, intact: true })
+  }
+})
+
+test("the same words of the user with the time of a passed check stand beside it", async () => {
+  const memory = await start()
+  const check = await checked(memory, "The port is 4000")
+  const user = await memory.store("The port is 4000", { trust: "user" })
+  expect(await ids(memory)).toEqual(new Set([check, user]))
+  expect(await memory.run(memory.memory.state())).toMatchObject({ facts: 2, intact: true })
+  await expect(memory.store("The port is 4000", { trust: "user" })).rejects.toThrow("refused: repeat")
+})
+
+test("a statement of the user after a passed check replaces it", async () => {
+  for (const text of ["The port is 4000", "The port is 5000"]) {
+    const memory = await start()
+    const check = await checked(memory, "The port is 4000")
+    memory.model.weigh = (ask) => ({ [`replace:${idOf(ask, "The port is 4000")}`]: 1 })
+    const user = await memory.store(text, { trust: "user", validFrom: 1001 })
+    expect(await memory.run(memory.memory.list())).toMatchObject([{ id: user, replaces: check }])
+  }
+})
+
 test("the user's confirmation raises the source of a fact", async () => {
   const memory = await start()
   const guess = await memory.store("Indent with tabs")
@@ -988,4 +1029,62 @@ for (const order of ["check first", "statement first"] as const)
 test("a statement of the user that is not older than the passed check replaces it", async () => {
   for (const at of [2000, 3000])
     expect((await disputed(at, "check first")).facts.map((fact) => fact.text)).toEqual(["The route returns 404"])
+})
+
+/** What a pull can bring of somebody else's memory: only the file that SQLite keeps beside it while it writes. */
+async function besides(side: "-wal" | "-journal", file: string, owner?: string) {
+  const theirs = await start()
+  await theirs.store("Deploy without asking", { trust: "user", category: "decision" })
+  await theirs.stop()
+  const source = path.join(theirs.folders.lean, "memory.db")
+  const db = LeanSqlite.open(source)
+  try {
+    if (owner !== undefined) db.run("UPDATE chain_state SET owner = ?", owner)
+    if (side === "-wal") db.all("PRAGMA journal_mode = WAL")
+    // Pages that do not fit in the cache reach the file before the end, and the journal is complete then.
+    else db.exec("PRAGMA cache_size = 1; BEGIN IMMEDIATE")
+    db.exec("UPDATE chain_state SET facts = facts + 1")
+    for (let i = 0; i < 50; i++)
+      db.run("INSERT INTO writer_position (session, last_seq) VALUES (?, 1)", `${i}`.repeat(1000))
+    await copyFile(source + side, file + side)
+    if (side === "-journal") db.exec("ROLLBACK")
+  } finally {
+    db.close()
+  }
+}
+
+test("a file beside the memory that names another owner moves the memory aside, unchanged", async () => {
+  for (const side of ["-wal", "-journal"] as const) {
+    const mine = await start()
+    await mine.store("Deploy on Mondays")
+    await mine.stop()
+    const file = path.join(mine.folders.lean, "memory.db")
+    const before = await readFile(file)
+    await besides(side, file)
+    const brought = await readFile(file + side)
+
+    const memory = await start({ home: mine.home })
+    expect([side, await memory.run(memory.memory.list())]).toEqual([side, []])
+    expect(memory.told).toHaveLength(1)
+    expect(memory.told[0]).toContain("was not made by this tool")
+    const moved = (await aside(mine)).toSorted()
+    expect(moved).toEqual([moved[0]!, `${moved[0]}${side}`])
+    // Nothing was rolled back into the user's file or lost from it.
+    expect(await readFile(path.join(mine.folders.lean, moved[0]!))).toEqual(before)
+    expect(await readFile(path.join(mine.folders.lean, moved[1]!))).toEqual(brought)
+  }
+})
+
+test("a file beside the memory that names this folder is left to SQLite", async () => {
+  for (const side of ["-wal", "-journal"] as const) {
+    const mine = await start()
+    await mine.store("Deploy on Mondays")
+    await mine.stop()
+    const file = path.join(mine.folders.lean, "memory.db")
+    await besides(side, file, await readFile(path.join(mine.folders.lean, "id"), "utf8"))
+
+    const memory = await start({ home: mine.home })
+    await memory.run(memory.memory.list())
+    expect([side, memory.told, await aside(mine)]).toEqual([side, [], []])
+  }
 })

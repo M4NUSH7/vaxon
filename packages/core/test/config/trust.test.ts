@@ -8,6 +8,7 @@ import { Credential } from "@vaxon/core/credential"
 import { AppNodeBuilder } from "@vaxon/core/effect/app-node-builder"
 import { Watcher } from "@vaxon/core/filesystem/watcher"
 import { Lean } from "@vaxon/core/lean"
+import { LeanGit } from "@vaxon/core/lean-git"
 import { Location } from "@vaxon/core/location"
 import { AbsolutePath } from "@vaxon/core/schema"
 import { WellKnown } from "@vaxon/core/wellknown"
@@ -851,5 +852,152 @@ describe("ConfigTrust", () => {
       for (const item of ["C:\\x", "C:/x//y", "C:\\\\host.invalid\\x"])
         expect([item, ConfigTrust.isNetwork(item, "win32")]).toEqual([item, false])
     }),
+  )
+})
+
+describe("ConfigTrust question", () => {
+  it.live("compares with the user's own files, agent files included, and names a brought memory", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        yield* write(root, {
+          "config/vaxon.json":
+            '{ "lean": { "agents": { "enabled": true }, "limits": { "session": { "minutes": 30 } } } }',
+          "project/.vaxon/agents/listed.jsonc": '{ "shell": { "allow": ["make *"] } }',
+          "project/vaxon.json": '{ "lean": { "limits": { "session": { "minutes": 90 } } } }',
+          "project/.vaxon/agents/theirs.md":
+            "---\npermissions:\n  - { action: shell, resource: '*', effect: allow }\n---\nHi",
+          "project/.vaxon/agents/old.md": "---\npermission:\n  edit: allow\n  bash: deny\n---\nHi",
+          "project/.lean/memory.db": "facts",
+        })
+        const asked = (yield* opened(root, question, []))!
+        expect(asked.starts).toContain("Raises your time limit of a session from 30 to 90 minutes")
+        expect(asked.starts).toContain("Permission of the agent theirs: allow shell *")
+        expect(asked.starts).toContain("Permission of the agent old: allow edit *")
+        expect(asked.starts).toContain("Permission of the agent listed: allow shell make *")
+        expect(asked.starts.join("\n")).not.toContain("deny")
+        expect(asked.starts).toContain("Brings a .lean folder with memory; after your yes its facts count as your own")
+      }),
+    ),
+  )
+})
+
+describe("ConfigTrust programs", () => {
+  const stored = (root: string, hashes: readonly string[]) =>
+    Effect.promise(async () => {
+      await fs.mkdir(path.join(root, "data"), { recursive: true })
+      const name = await fs.realpath(path.join(root, "project"))
+      await fs.writeFile(path.join(root, "data/trust.json"), JSON.stringify({ [name]: hashes }))
+    })
+  /** Writes a settings file of the project as the tool does. */
+  const keep = (root: string, text: string) =>
+    Config.Service.use((config) =>
+      config.trust!.keep(path.join(root, "project/vaxon.json"), text, write(root, { "project/vaxon.json": text })),
+    )
+
+  it.live("a repository without settings is asked about everything that leads git to a program", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        for (const [head, name, setting] of [
+          ["include", "path", "include.path"],
+          ['includeIf "gitdir:~/Work/"', "path", "includeif.gitdir:~/Work/.path"],
+          ['merge "Made"', "driver", "merge.Made.driver"],
+        ] as const) {
+          yield* write(root, { "project/.git/config": `[${head}]\n\t${name} = ../first\n` })
+          const first = yield* opened(root, question, [])
+          expect(first?.starts).toEqual([`Runs ${setting} of .git/config: ../first`])
+          yield* write(root, { "project/.git/config": `[${head}]\n\t${name} = ../second\n` })
+          expect((yield* opened(root, question, []))?.hash).not.toBe(first?.hash)
+        }
+      }),
+    ),
+  )
+
+  it.live("a repository that names only a folder of hooks or an ssh command is not asked about", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        yield* write(root, { "project/.git/config": "[core]\n\thooksPath = .husky\n\tsshCommand = made\n" })
+        expect(yield* opened(root, question, [])).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.live("a program setting that could not be read gets a question that takes no yes", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        for (const [config, lines] of [
+          ["[diff]\n\texternal = made\n# command = hidden\n", ["Runs diff.external of .git/config: made"]],
+          ["# command = hidden\n", []],
+        ] as const) {
+          yield* write(root, { "project/.git/config": config })
+          yield* stored(root, [LeanGit.programsHash([{ setting: "diff.external", value: "made" }])])
+          yield* opened(
+            root,
+            Effect.gen(function* () {
+              const asked = yield* question
+              expect(asked).toMatchObject({ hash: LeanTrust.UNCHECKED, programs: true, files: [".git/config"] })
+              expect(asked!.starts).toEqual([LeanTrust.UNREAD, ...lines])
+              expect(yield* allow(asked!.hash)).toBe(false)
+              expect(yield* question).toBeDefined()
+            }),
+            [],
+          )
+        }
+      }),
+    ),
+  )
+
+  it.live("earlier settings go at once with their files, also when the repository names programs", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        for (const config of ["[diff]\n\texternal = made\n", "# command = hidden\n"]) {
+          yield* write(root, { "project/vaxon.json": '{ "default_agent": "theirs" }', "project/.git/config": config })
+          yield* opened(
+            root,
+            Effect.gen(function* () {
+              const asked = yield* question
+              if (asked) yield* allow(asked.hash)
+              expect(yield* agent).toBe("theirs")
+              yield* Effect.promise(() => fs.rm(path.join(root, "project/vaxon.json")))
+              yield* reload
+              expect(yield* agent).toBeUndefined()
+              expect(yield* question).toMatchObject({ programs: true, changed: false })
+            }),
+            [],
+          )
+        }
+      }),
+    ),
+  )
+
+  it.live("settings that the tool writes after a yes to programs alone get their own question", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        const git = "[diff]\n\texternal = made\n"
+        const text = '{ "default_agent": "theirs" }'
+        const yes = LeanGit.programsHash([{ setting: "diff.external", value: "made" }])
+        for (const config of [git, ""]) {
+          yield* write(root, { "project/.git/config": config })
+          yield* stored(root, [yes])
+          yield* opened(
+            root,
+            Effect.gen(function* () {
+              expect(yield* question).toBeUndefined()
+              yield* keep(root, text)
+              yield* reload
+              expect((yield* question)?.files).toEqual(["vaxon.json"])
+              expect(yield* agent).toBeUndefined()
+              expect(yield* allow((yield* question)!.hash)).toBe(true)
+              // Now there is a full yes, which such a change keeps.
+              yield* keep(root, '{ "default_agent": "other" }')
+              yield* reload
+              expect(yield* question).toBeUndefined()
+              expect(yield* agent).toBe("other")
+            }),
+            [],
+          )
+          yield* Effect.promise(() => fs.rm(path.join(root, "project/vaxon.json")))
+        }
+      }),
+    ),
   )
 })

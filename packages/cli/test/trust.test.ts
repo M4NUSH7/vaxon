@@ -146,6 +146,25 @@ test("without a terminal it shows the list and the hash; only the hash of the fi
   expect(none.text).toContain("wait for a yes")
 })
 
+test("programs that could not all be read get that reason, not the one about too many files", async () => {
+  const provider = fake()
+  const tool = await TestTool.start({
+    trust: true,
+    settings: { model: "test/test-model", providers: { test: provider.settings() } },
+    files: {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".git/config": "[core]\n\tbare = false\n# clean = made\n",
+      ".git/objects/info/alternates": "",
+      ".git/refs/heads/.keep": "",
+    },
+  })
+  open.push(tool.stop)
+  const shown = await tool.run(["trust", "--server", tool.url])
+  expect(shown.code).toBe(1)
+  expect(shown.text).toContain("has a program setting that could not be read")
+  expect(shown.text).not.toContain("too many files")
+})
+
 test("an agent cannot give the yes from its shell, not even with the right hash", async () => {
   const { tool, provider, trust, answered } = await start()
   const hash = hashIn((await trust()).text)

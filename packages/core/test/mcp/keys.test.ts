@@ -9,7 +9,7 @@ const SECRET = "MCP_KEYS_TEST_TOKEN"
 beforeEach(() => void (process.env[SECRET] = "made-up"))
 afterEach(() => void delete process.env[SECRET])
 
-const lean = (enabled: boolean) => ({ keys: { enabled } })
+const lean = (enabled: boolean, keep_env: string[] = []) => ({ keys: { enabled }, keep_env })
 
 /** Starts the key removal as the engine does, without sign-ins or providers. */
 const removal = (place: Place) => {
@@ -91,4 +91,43 @@ test("a server that was disconnected stays so when the switch goes on, and conne
     yield* until("the start without the key", stopped.starts, (starts) => starts.length > 1)
     yield* until("the start without the key", never.starts, (starts) => starts.length > 0)
     expect([yield* stopped.starts, yield* never.starts]).toEqual([["key", "clean"], ["clean"]])
+  }).pipe(Effect.scoped, Effect.runPromise))
+
+test("a changed list of kept names starts the server again that has such a variable, and no other one", () =>
+  Effect.gen(function* () {
+    const folder = (yield* tmpdirScoped()).path
+    const inheriting = local(folder, "inheriting")
+    const pooled = local(folder, "pooled", { pool: true })
+    // The variable of this one is written in its settings, so the list says nothing about it.
+    const own = local(folder, "own", { environment: { [SECRET]: "written" } })
+    for (const server of [inheriting, pooled, own]) yield* server.prepare
+    const servers = { inheriting: inheriting.config, pooled: pooled.config, own: own.config }
+    const place = yield* (yield* world).open({ servers })
+    yield* removal(place)
+    for (const name of ["inheriting", "pooled", "own"]) expect((yield* place.settled(name)).status).toBe("connected")
+    yield* place.configure({ servers, lean: lean(true) })
+    for (const server of [inheriting, pooled, own])
+      yield* until("a start with keys removed", server.starts, (starts) => starts.length > 1)
+    expect([yield* inheriting.starts, yield* pooled.starts, yield* own.starts]).toEqual([
+      ["key", "clean"],
+      ["key", "clean"],
+      ["key", "key"],
+    ])
+
+    // A name that no server has restarts nothing.
+    yield* place.configure({ servers, lean: lean(true, ["MCP_KEYS_TEST_ABSENT"]) })
+    yield* place.configure({ servers, lean: lean(true, [SECRET]) })
+    for (const server of [inheriting, pooled]) {
+      yield* until("a start with the kept variable", server.starts, (starts) => starts.length > 2)
+      expect(yield* server.starts).toEqual(["key", "clean", "key"])
+    }
+
+    yield* place.configure({ servers, lean: lean(true) })
+    for (const server of [inheriting, pooled]) {
+      yield* until("a start without the variable", server.starts, (starts) => starts.length > 3)
+      expect(yield* server.starts).toEqual(["key", "clean", "key", "clean"])
+    }
+    for (const name of ["inheriting", "pooled", "own"])
+      yield* until("the server to connect", place.status(name), (status) => status?.status === "connected")
+    expect(yield* own.starts).toEqual(["key", "key"])
   }).pipe(Effect.scoped, Effect.runPromise))

@@ -5,12 +5,23 @@ import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, realpath } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { Option } from "effect"
+import { decode } from "../../src/lines.js"
 import { TestBlock } from "../../src/testing/block.js"
+import { LeanBenchRecords } from "./records.js"
 
 const cli = path.join(import.meta.dir, "../../../cli")
 
 /** Where a run notes its decision calls. */
 export const calls = (home: string) => path.join(home, "decision-calls.jsonl")
+
+/** The log of a run that broke; it fails on a line it cannot read, since a cut line may hold a price. */
+export async function log(project: string) {
+  const files = await LeanBenchRecords.texts(project)
+  const lines = files.flatMap((text) => text.split("\n")).filter(Boolean)
+  if (lines.some((text) => Option.isNone(decode(text)))) throw new Error("A line of the log cannot be read.")
+  return LeanBenchRecords.last(files)
+}
 
 /** A new folder for one run, with no agent settings above it: the tool climbs through every parent. */
 export async function folder() {

@@ -92,10 +92,13 @@ export function removed(target: Target, env: Environment, keep: readonly string[
   const model = variables(known.model)
   const isModelKey = (name: string) => PROVIDERS.has(name.toUpperCase()) || model.has(spelled(name))
   const configured = known.values.filter(distinct)
+  // A second key of a provider stands under its name and a number, with or without an underscore.
+  const isNumberedModelKey = (name: string) =>
+    [1, 2, 3, 4].some((end) => /^_?\d{1,3}$/.test(name.slice(-end)) && isModelKey(name.slice(0, -end)))
   if (target === "git")
     return all
       .filter((item) => !GIT.test(item.name.toUpperCase()))
-      .filter((item) => isModelKey(item.name) || configured.includes(item.value))
+      .filter((item) => isModelKey(item.name) || isNumberedModelKey(item.name) || configured.includes(item.value))
       .map((item) => item.name)
 
   const other = variables(known.other)

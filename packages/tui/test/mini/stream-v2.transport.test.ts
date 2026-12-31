@@ -13,6 +13,7 @@ import {
   type SessionInboxInfo,
   type ToolContent,
 } from "@vaxon/client/promise"
+import { LeanChecksRpc } from "@vaxon/lean/checks/rpc"
 import { createSessionTransport } from "../../src/mini/stream-v2.transport"
 import { runPromptQueue } from "../../src/mini/runtime.queue"
 import { entryBody } from "../../src/mini/entry.body"
@@ -4938,6 +4939,36 @@ describe("V2 mini transport", () => {
       { sessionID: "ses_1", limit: 2, order: "desc" },
       { sessionID: "ses_1", limit: 1, cursor: "2" },
       { sessionID: "ses_1", limit: 1, cursor: "3" },
+    ])
+    await transport.close()
+  })
+
+  test("writes a checks receipt event as one system line", async () => {
+    const events = feed()
+    events.push(connected())
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [events] }),
+      sessionID: "ses_1",
+      thinking: false,
+      footer: ui.api,
+    })
+    events.push({
+      id: "evt_receipt",
+      created: 1,
+      type: LeanChecksRpc.RECEIPT,
+      data: { sessionID: "ses_1", line: "Checks: PROVEN" },
+    } as never as RunV2Event)
+    while (!ui.commits.some((commit) => commit.partID === "receipt")) await Bun.sleep(0)
+    expect(ui.commits.filter((commit) => commit.kind === "system")).toEqual([
+      {
+        kind: "system",
+        source: "system",
+        messageID: "evt_receipt",
+        partID: "receipt",
+        text: "Checks: PROVEN",
+        phase: "start",
+      },
     ])
     await transport.close()
   })

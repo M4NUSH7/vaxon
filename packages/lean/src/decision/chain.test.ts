@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test"
+import type { StorageDomain } from "@vaxon/plugin/effect/storage"
+import type { StorageScanOptions } from "@vaxon/plugin/storage"
 import type { DecisionAnswer } from "@vaxon/schema/generate"
 import { Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import type { Entry, Kind } from "../lines.js"
 import { INERT, type Ask } from "../services.js"
 import { DEFAULTS, type Settings } from "../settings.js"
-import { LeanChain } from "./chain.js"
+import { ANSWER, LINE, LeanChain } from "./chain.js"
 
 type Decisions = Effect.Effect<readonly DecisionAnswer[], Error>
 type Text = Effect.Effect<string, Error>
@@ -26,10 +28,13 @@ function setup(options: {
   readonly deny?: string[]
   /** What each model says its answer used. */
   readonly bills?: Readonly<Record<string, Bill>>
+  /** Stands in for the storage scan of the cleanup. */
+  readonly scan?: StorageDomain["scan"]
 }) {
   const asked: { model: string; sent: string }[] = []
   const lines: Entry[] = []
   const kept = new Map<string, unknown>()
+  const scans: StorageScanOptions[] = []
   const state = { replay: options.replay ?? false, deny: options.deny ?? [] }
   const settings = (): Settings => ({
     ...DEFAULTS,
@@ -55,6 +60,14 @@ function setup(options: {
     storage: {
       get: (key) => Effect.sync(() => kept.get(key) as never),
       set: (key, value) => Effect.sync(() => void kept.set(key, value)),
+      remove: (key) => Effect.sync(() => void kept.delete(key)),
+      scan:
+        options.scan ??
+        ((scanOptions) =>
+          Effect.sync(() => {
+            scans.push(scanOptions)
+            return { entries: [] }
+          })),
     },
     generate: {
       decisions: (input) =>
@@ -73,7 +86,7 @@ function setup(options: {
     },
   })
   const decision = () => lines.filter((line) => line.kind === "decision").at(-1)!
-  return { decisions, asked, lines, kept, state, decision }
+  return { decisions, asked, lines, kept, scans, state, decision }
 }
 
 const question: Ask = {
@@ -224,6 +237,31 @@ describe("the decision chain", () => {
     expect(seen).not.toContain(secret)
     expect(seen).not.toContain("made-up-value")
     expect(seen).toContain("[removed]")
+  })
+
+  test("a stored answer carries the time it was asked", async () => {
+    const chain = setup({ models: { "a/first": good } })
+    const decided = await run(chain.decisions.ask(question))
+    expect(chain.kept.get(ANSWER + decided!.inputHash)).toMatchObject({ at: expect.any(Number) })
+  })
+
+  test("the first question starts the cleanup once, no question starts none", async () => {
+    const chain = setup({ models: { "a/first": good } })
+    await run(chain.decisions.ask({ ...question, questions: [] }))
+    expect(chain.scans).toEqual([])
+    await run(chain.decisions.ask(question))
+    expect(chain.scans.map((options) => options.prefix)).toEqual([ANSWER, LINE])
+    await run(chain.decisions.ask(question))
+    expect(chain.scans).toHaveLength(2)
+  })
+
+  test("a storage whose scan fails still gives the answer", async () => {
+    const chain = setup({
+      models: { "a/first": good },
+      scan: () => Effect.die(new Error("the storage is down")),
+    })
+    const decided = await run(chain.decisions.ask(question))
+    expect(decided).toMatchObject({ chosen: "p/cheap", answeredBy: "a/first", source: "decision" })
   })
 
   test("with replay the same input gets the stored answer and no model is asked", async () => {

@@ -443,7 +443,8 @@ export const layer = (options?: Options) =>
         if (snapshot && (snapshot.digests.size === 0 || (yield* trust.approved(snapshot.hash))))
           return { ...next, enabled, hash: snapshot.hash }
         const none = { ...next, direct: [], folders: [], broken: new Set<string>() }
-        const kept = guard ?? none
+        // [lean] settings whose files are gone go at once, also while programs of the repository wait.
+        const kept = (snapshot?.programs ? undefined : guard) ?? none
         const changed = kept.direct.length + kept.folders.length > 0
         return {
           ...kept,

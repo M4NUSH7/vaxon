@@ -158,6 +158,32 @@ test("git loses only the keys of model providers", () => {
     )
 })
 
+test("git loses the numbered keys of model providers, with and without the underscore", () => {
+  const keys = named(["OPENAI_API_KEY_2", "OPENAI_API_KEY2", "ANTHROPIC_API_KEY_10", "ANTHROPIC_API_KEY999"])
+  const learned = named(["HOUSE_MODEL_3", "HOUSE_MODEL3", "HOUSE_KEY12"])
+  const known = { model: ["HOUSE_MODEL", "HOUSE_KEY1"] }
+  expect(gone({ ...keys, ...learned }, { target: "git", known })).toEqual(Object.keys({ ...keys, ...learned }))
+  expect(gone({ Openai_Api_Key_2: "a" }, { target: "git", windows: true })).toEqual(["Openai_Api_Key_2"])
+})
+
+test("git keeps its own numbered tokens and settings, and numbered names of other programs", () => {
+  const env = {
+    ...named(["GITHUB_TOKEN", "GITHUB_TOKEN_2", "GH_TOKEN_2", "GITLAB_TOKEN2"]),
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_1: "core.autocrlf",
+    GIT_CONFIG_VALUE_1: "false",
+    ...named(["DB_PASSWORD_2", "EXA_API_KEY_2", "HOUSE_SEARCH_2", "OPENAI_API_KEY_1000", "OPENAI_API_KEY__2"]),
+    ...named(["OPENAI_API_KEY_OLD"]),
+  }
+  const known = { model: ["GITHUB_TOKEN", "GITLAB_TOKEN"], other: ["EXA_API_KEY", "HOUSE_SEARCH"] }
+  expect(gone(env, { target: "git", known })).toEqual([])
+})
+
+test("git keeps a numbered name that the user keeps", () => {
+  const env = named(["OPENAI_API_KEY_2", "OPENAI_API_KEY_3"])
+  expect(gone(env, { target: "git", keep: ["OPENAI_API_KEY_2"] })).toEqual(["OPENAI_API_KEY_3"])
+})
+
 test("keys are found in a provider's settings and headers", () => {
   expect(keysIn({ apiKey: "one", baseURL: "http://127.0.0.1", timeout: 5, authToken: "two" })).toEqual(["one", "two"])
   expect(keysIn({ Authorization: "Bearer three", "x-api-key": "four", "x-title": "five" })).toEqual(["three", "four"])

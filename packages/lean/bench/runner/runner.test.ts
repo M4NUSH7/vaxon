@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
-import { rm } from "node:fs/promises"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { existsSync, renameSync } from "node:fs"
+import { mkdir, readdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { LeanFeatures } from "../../src/features"
 import { LeanLines } from "../../src/lines"
@@ -532,5 +532,390 @@ describe("check", () => {
 
   test("a check over its time fails", async () => {
     expect(await run(`bun -e "await Bun.sleep(600000)"`, 500)).toBe(false)
+  })
+})
+
+describe("money of runs that break or are killed", () => {
+  const kept = { id: "ses_new", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }
+  const stop = (id: string, seq: number, session = "ses_new") =>
+    ({
+      v: 1,
+      id,
+      seq,
+      session,
+      task: 1,
+      attempt: 1,
+      agent: "build",
+      kind: "stop",
+      name: "turn",
+      at: 2,
+      status: "ok",
+      reason: "done",
+    }) satisfies LeanLines.Of<"stop">
+  const turn = [call("1", "ses_new", 0.25), stop("2", 2)]
+
+  type Step = "create" | "prompt" | "wait" | "active" | "list" | "other"
+  const stepOf = (method: string, route: string): Step => {
+    if (route === "/api/session") return method === "POST" ? "create" : "other"
+    if (route.startsWith("/api/session?")) return "list"
+    return (["prompt", "wait", "active"] as const).find((name) => route.endsWith(`/${name}`)) ?? "other"
+  }
+
+  /** What the runner writes down for a run of a stand-in for the tool, which `on` lets log, note calls and break. */
+  const broken = async (
+    on: (step: Step, home: string, project: string) => Promise<unknown> | void,
+    more: { arm?: LeanBenchArms.Arm; replay?: LeanLines.Line[] } = {},
+  ) => {
+    const spy = spyOn(LeanBenchTool, "start").mockImplementation(async ({ home, project }) => ({
+      api: async (method: string, route: string) => {
+        const step = stepOf(method, route)
+        await on(step, home, project)
+        if (step === "create") return { data: { id: "ses_new" } }
+        if (step === "list") return { data: [kept], cursor: {} }
+        return { data: step === "active" ? {} : { outcome: "succeeded" } }
+      },
+      stop: async () => undefined,
+    }))
+    try {
+      const request: LeanBenchRun.Request = {
+        task: { ...task("a"), prompts: ["One", "Two"] },
+        arm: more.arm ?? "A",
+        run: 1,
+        setup,
+        out: path.join(await folder(), "out"),
+        offline: true,
+        leftUsd: 1,
+        replay: more.replay ?? [],
+      }
+      const error = await LeanBenchRun.one(request).catch((error: unknown) => error)
+      if (!(error instanceof LeanBenchRun.Broken)) throw new Error("The run did not break")
+      expect(error.message).toBe("gone")
+      return error.usd
+    } finally {
+      spy.mockRestore()
+    }
+  }
+  const gone = () => {
+    throw new Error("gone")
+  }
+  const log = (project: string, lines: readonly LeanLines.Line[]) =>
+    Bun.write(path.join(project, ".lean/sessions/one.jsonl"), LeanBenchRecords.jsonl(lines))
+  /** Breaks between the first turn and the second one, after `before` wrote what the tool left. */
+  const between = (before: (home: string, project: string) => Promise<unknown>) => {
+    const turns = { ended: false }
+    return broken(async (step, home, project) => {
+      if (step === "list" && turns.ended) gone()
+      if (step !== "active") return
+      await before(home, project)
+      turns.ended = true
+    })
+  }
+
+  test("a run that breaks before its first prompt costs nothing, without a log", async () => {
+    expect(await broken((step) => (step === "create" ? gone() : undefined))).toBe(0)
+  })
+
+  test("a run that breaks once its first prompt was sent has an unknown cost without a log", async () => {
+    expect(await broken((step) => (step === "prompt" ? gone() : undefined))).toBeUndefined()
+    expect(await between(async () => undefined)).toBeUndefined()
+    const empty = async (_: string, project: string) => mkdir(path.join(project, ".lean/sessions"), { recursive: true })
+    expect(await between(empty)).toBeUndefined()
+  })
+
+  test("the stored answers of a replay are not taken for the log of the run", async () => {
+    const replay = [decision("1", "a", "x")]
+    const breaks = (at: Step) => broken((step) => (step === at ? gone() : undefined), { arm: "E", replay })
+    expect(await breaks("wait")).toBeUndefined()
+    expect(await breaks("create")).toBe(0)
+  })
+
+  test("a run that breaks between two turns costs what its log says", async () => {
+    expect(await between((_, project) => log(project, turn))).toBe(2)
+  })
+
+  test("a run that breaks inside a turn has an unknown cost, whatever the log holds", async () => {
+    const inside = broken(async (step, _, project) => {
+      if (step !== "wait") return
+      await log(project, turn)
+      gone()
+    })
+    expect(await inside).toBeUndefined()
+  })
+
+  test("a session of a subagent whose turn has no end in the log makes the cost unknown", async () => {
+    const child = { ...call("3", "ses_child", 0.25), seq: 1 }
+    expect(await between((_, project) => log(project, [...turn, child]))).toBeUndefined()
+    expect(await between((_, project) => log(project, [...turn, child, stop("4", 2, "ses_child")]))).toBe(4)
+  })
+
+  test("a decision of the strong model that was cut off by its time limit makes the cost unknown", async () => {
+    const { tokens: _, costUsd: __, listUsd: ___, ...bare } = call("3", "ses_new", 0)
+    const late = { ...bare, purpose: "decision_fallback" as const, status: "timeout" as const }
+    expect(await between((_, project) => log(project, [late, ...turn]))).toBeUndefined()
+  })
+
+  test("a decision call that is open makes the cost unknown, also when another one ended", async () => {
+    const answer = { model: "test/judge", input: 5, output: 1, usd: 0.5 }
+    const [first, second] = [{ id: "1" }, { id: "2" }].map(({ id }) => ({
+      started: { id, state: "started" },
+      answered: { id, state: "answered", ...answer },
+      failed: { id, state: "failed" },
+    }))
+    const noted = (lines: readonly object[]) =>
+      between(async (home, project) => {
+        await log(project, turn)
+        await Bun.write(LeanBenchTool.calls(home), LeanBenchRecords.jsonl(lines))
+      })
+    expect(await noted([first!.started, second!.started, first!.answered, second!.failed])).toBe(2.5)
+    expect(await noted([first!.started, second!.started, second!.answered])).toBeUndefined()
+    expect(await noted([first!.started])).toBeUndefined()
+  })
+
+  test("the start and the failure of a decision call add no tokens and no price", async () => {
+    const file = path.join(await folder(), "calls.jsonl")
+    const answer = { id: "1", state: "answered", model: "test/judge", input: 5, output: 1, usd: 0.5 }
+    await Bun.write(
+      file,
+      LeanBenchRecords.jsonl([
+        { id: "1", state: "started" },
+        { id: "2", state: "started" },
+        answer,
+        { id: "2", state: "failed" },
+      ]),
+    )
+    const calls = await LeanBenchRecords.calls(file)
+    expect(calls).toMatchObject([{ model: "test/judge", input: 5, output: 1, usd: 0.5 }])
+    expect(LeanBenchRecords.usd(calls)).toBe(0.5)
+  })
+
+  test("a log file that is renamed after it was listed is read under its new name", async () => {
+    for (const read of [LeanBenchRecords.read, LeanBenchTool.log]) {
+      const project = await folder()
+      await log(project, turn)
+      const real = Bun.file
+      const moved = { count: 0 }
+      const spy = spyOn(Bun, "file").mockImplementation(((...given: Parameters<typeof Bun.file>) => {
+        if (String(given[0]).endsWith("one.jsonl") && !moved.count++)
+          renameSync(String(given[0]), path.join(project, ".lean/sessions/titled.jsonl"))
+        return real(...given)
+      }) as typeof Bun.file)
+      try {
+        expect((await read(project)).map((line) => line.id)).toEqual(["1", "2"])
+        expect(moved.count).toBe(1)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  })
+
+  test("a log file that cannot be read for another reason still fails", async () => {
+    const project = await folder()
+    await mkdir(path.join(project, ".lean/sessions/one.jsonl"), { recursive: true })
+    await expect(LeanBenchRecords.read(project)).rejects.toThrow()
+  })
+
+  const input = async (more: Partial<LeanBenchRun.Input> = {}) => ({
+    tasks: [task("a")],
+    setup,
+    out: path.join(await folder(), "out"),
+    runs: 1,
+    seed: 7,
+    arms: ["A" as const],
+    limitUsd: 1,
+    ...more,
+  })
+  const never = async (): Promise<LeanBenchRun.Done> => {
+    throw new Error("A run was started")
+  }
+  const fine = (costUsd: number) => async (request: LeanBenchRun.Request) => ({
+    result: result(request, costUsd),
+    lines: [],
+  })
+  /** A benchmark that is killed while its run is under way: nothing after the start of the run happens. */
+  const killed = (given: LeanBenchRun.Input) =>
+    new Promise<void>((resolve, reject) => {
+      const hang = () => {
+        resolve()
+        return new Promise<never>(() => undefined)
+      }
+      LeanBenchRun.bench(given, hang).then(() => reject(new Error("No run was started")), reject)
+    })
+  const rows = async (out: string, name: string) =>
+    (await Bun.file(path.join(out, name)).text())
+      .split("\n")
+      .filter(Boolean)
+      .map((text) => JSON.parse(text))
+  const marked = (out: string) => existsSync(path.join(out, "open.json"))
+  /** What the benchmark writes on standard error while `work` runs. */
+  const heard = async (work: () => Promise<unknown>) => {
+    const said: string[] = []
+    const spy = spyOn(process.stderr, "write").mockImplementation(((text: string) => {
+      said.push(text)
+      return true
+    }) as typeof process.stderr.write)
+    try {
+      await work()
+    } finally {
+      spy.mockRestore()
+    }
+    return said.join("")
+  }
+
+  test("a killed benchmark counts its open run against the limit of the next starts, once", async () => {
+    const given = await input()
+    await killed(given)
+    expect(marked(given.out)).toBe(true)
+    for (const _ of ["second start", "third start"]) {
+      expect(await LeanBenchRun.bench(given, never)).toMatchObject({ skipped: 1, results: [] })
+      expect(await rows(given.out, "broken.jsonl")).toMatchObject([
+        { task: "a", arm: "A", run: 1, usd: 1, known: false },
+      ])
+      expect(marked(given.out)).toBe(false)
+    }
+    const left: (number | undefined)[] = []
+    await LeanBenchRun.bench({ ...given, limitUsd: 3 }, async (request) => {
+      left.push(request.leftUsd)
+      return fine(0.5)(request)
+    })
+    expect(left).toEqual([2])
+  })
+
+  test("a folder whose only run broke or was killed belongs to its setup and tasks too", async () => {
+    const other = { setup: { ...setup, cheap: "test/other" } }
+    const broke = await input()
+    await LeanBenchRun.bench(broke, async () => {
+      throw new LeanBenchRun.Broken("broken", 0.5)
+    })
+    const open = await input()
+    await killed(open)
+    for (const given of [broke, open]) {
+      expect(existsSync(path.join(given.out, "results.jsonl"))).toBe(false)
+      await expect(LeanBenchRun.bench({ ...given, ...other }, never)).rejects.toThrow("already holds results")
+      expect(await LeanBenchRun.bench(given, never)).toMatchObject({ skipped: 1 })
+    }
+  })
+
+  test("without a limit a killed run counts as the dearest run so far", async () => {
+    const given = await input({ limitUsd: undefined, runs: 2 })
+    await LeanBenchRun.bench({ ...given, max: 1 }, fine(0.5))
+    await killed(given)
+    await LeanBenchRun.bench(given, fine(0.5))
+    expect(await rows(given.out, "broken.jsonl")).toMatchObject([{ usd: 0.5, known: false }])
+  })
+
+  test("a run whose line or result was written before the kill is not counted again", async () => {
+    const given = await input({ limitUsd: 3 })
+    await killed(given)
+    const left = await Bun.file(path.join(given.out, "open.json")).text()
+    await LeanBenchRun.bench(given, never)
+    await Bun.write(path.join(given.out, "open.json"), left)
+    await LeanBenchRun.bench({ ...given, limitUsd: 4 }, fine(0.5))
+    expect(await rows(given.out, "broken.jsonl")).toHaveLength(1)
+    // The same run in a later start: only its result says that it is over.
+    await Bun.write(path.join(given.out, "open.json"), left.replace(/"id":"[^"]+"/, '"id":"later"'))
+    await LeanBenchRun.bench({ ...given, limitUsd: 4 }, never)
+    expect(await rows(given.out, "broken.jsonl")).toHaveLength(1)
+    expect(marked(given.out)).toBe(false)
+  })
+
+  test("a run that broke before and is killed the next time counts for both", async () => {
+    const given = await input({ limitUsd: 3 })
+    await LeanBenchRun.bench(given, async () => {
+      throw new LeanBenchRun.Broken("gone", 0.5)
+    })
+    expect(marked(given.out)).toBe(false)
+    await killed(given)
+    await LeanBenchRun.bench(given, never)
+    expect(await rows(given.out, "broken.jsonl")).toMatchObject([
+      { usd: 0.5, known: true },
+      { usd: 2.5, known: false },
+    ])
+  })
+
+  test("a result that cannot be saved counts at the next start", async () => {
+    const given = await input()
+    const file = path.join(given.out, "results.jsonl")
+    const saved = LeanBenchRun.bench(given, async (request) => {
+      await mkdir(file)
+      return fine(0.5)(request)
+    })
+    await expect(saved).rejects.toThrow()
+    await rm(file, { recursive: true })
+    expect(await LeanBenchRun.bench(given, never)).toMatchObject({ skipped: 1 })
+    expect(await rows(given.out, "broken.jsonl")).toMatchObject([{ usd: 1, known: false }])
+  })
+
+  test("after a normal end the folder has the files it always had", async () => {
+    const given = await input({ runs: 2 })
+    const said = await heard(() => LeanBenchRun.bench(given, fine(0.1)))
+    expect((await readdir(given.out)).sort()).toEqual(["bench.json", "decisions.jsonl", "results.jsonl"])
+    expect(said).toBe("")
+  })
+
+  const cut = async (file: string) => {
+    const text = await Bun.file(file).text()
+    await Bun.write(file, text.slice(0, -20))
+  }
+
+  test("a cut last line of the results is removed, and its run counts once and is done again", async () => {
+    const given = await input({ limitUsd: 3 })
+    await killed(given)
+    await Bun.write(path.join(given.out, "results.jsonl"), '{"task":"a","setup":"A","ru')
+    const said = await heard(async () => {
+      const report = await LeanBenchRun.bench({ ...given, limitUsd: 4 }, fine(0.5))
+      expect(report.results).toHaveLength(1)
+    })
+    expect(said).toContain("results.jsonl")
+    expect(await rows(given.out, "results.jsonl")).toHaveLength(1)
+    expect(await rows(given.out, "broken.jsonl")).toMatchObject([{ usd: 3, known: false }])
+    expect(await LeanBenchRun.bench({ ...given, limitUsd: 4 }, never)).toMatchObject({ skipped: 0 })
+  })
+
+  test("a cut last line of the broken runs is removed and written again from the open run", async () => {
+    const given = await input({ limitUsd: 3 })
+    await killed(given)
+    const left = await Bun.file(path.join(given.out, "open.json")).text()
+    await LeanBenchRun.bench(given, never)
+    await Bun.write(path.join(given.out, "open.json"), left)
+    await cut(path.join(given.out, "broken.jsonl"))
+    expect(await heard(() => LeanBenchRun.bench(given, never))).toContain("broken.jsonl")
+    expect(await rows(given.out, "broken.jsonl")).toMatchObject([{ usd: 3, known: false }])
+  })
+
+  test("a last line that lacks only its line break is kept and the next one starts below it", async () => {
+    const given = await input({ runs: 2 })
+    await LeanBenchRun.bench({ ...given, max: 1 }, fine(0.1))
+    const file = path.join(given.out, "results.jsonl")
+    await Bun.write(file, (await Bun.file(file).text()).trimEnd())
+    await LeanBenchRun.bench(given, fine(0.1))
+    expect(await rows(given.out, "results.jsonl")).toHaveLength(2)
+  })
+
+  test("a line that cannot be read and is not the last one stops the start", async () => {
+    for (const name of ["results.jsonl", "broken.jsonl"]) {
+      const given = await input()
+      await LeanBenchRun.bench(given, fine(0.1))
+      const file = path.join(given.out, name)
+      const before = existsSync(file)
+        ? await Bun.file(file).text()
+        : '{"task":"a","arm":"A","run":1,"usd":0,"known":true}\n'
+      const text = `{"task":\n${before}`
+      await Bun.write(file, text)
+      await expect(LeanBenchRun.bench(given, never)).rejects.toThrow(name)
+      expect(await Bun.file(file).text()).toBe(text)
+    }
+  })
+
+  test("the start says which run was killed, what is counted for it and when the limit is in the way", async () => {
+    const given = await input()
+    const said = "Run 1 of a in arm A was open when the benchmark was killed, so $1.0000 is counted for it"
+    await killed(given)
+    expect(await heard(() => LeanBenchRun.bench(given, never))).toContain(
+      `${said}; a higher limit is needed to go on.\n`,
+    )
+    const other = await input()
+    await killed(other)
+    expect(await heard(() => LeanBenchRun.bench({ ...other, limitUsd: 3 }, fine(0.1)))).toContain(`${said}.\n`)
+    expect(await heard(() => LeanBenchRun.bench({ ...other, limitUsd: 3 }, never))).not.toContain("killed")
   })
 })

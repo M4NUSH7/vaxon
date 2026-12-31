@@ -11,7 +11,7 @@ import { LeanAskMemory } from "./memory.js"
 
 /** What a source is made from, for one call of the tool. */
 export interface Given {
-  readonly lean: Pick<Lean, "folders" | "services">
+  readonly lean: Pick<Lean, "ctx" | "folders" | "services">
   readonly access: Access
   /** Names of the project's files; nothing when they could not be listed. */
   readonly files: Effect.Effect<readonly string[] | undefined>

@@ -1,7 +1,8 @@
 export * as LeanMemory from "./store.js"
 
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { CrossSpawnSpawner } from "@vaxon/util/cross-spawn-spawner"
 import { LayerNode } from "@vaxon/util/effect/layer-node"
@@ -53,9 +54,30 @@ function open(file: string, owner = ""): Connection {
 
 // [SOT:policy:memory-owner] a file is this folder's own when it names its id, or names nobody in a folder just adopted
 function mine({ file, owner, adopted, aside }: LeanFolder.Owned) {
+  // Asked first: opening the file would already apply what lies beside it.
+  if (brought(file, owner)) aside()
   const named = ownerOf(file)
   if (named !== undefined && named !== owner && !(named === "" && adopted)) aside()
   return open(file, owner)
+}
+
+/** Whether a journal or log beside the file, read as a copy, is of another owner; one that cannot be read stays. */
+function brought(file: string, owner: string) {
+  return ["-journal", "-wal"].some((side) => {
+    if (!LeanFolder.look(file + side)) return false
+    const folder = mkdtempSync(path.join(tmpdir(), "lean-memory-"))
+    try {
+      const copy = path.join(folder, FILE)
+      copyFileSync(file, copy)
+      copyFileSync(file + side, copy + side)
+      const named = ownerOf(copy)
+      return !!named && named !== owner
+    } catch {
+      return false
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
 }
 
 /** The owner a file names, "" when it names none; nothing for a file that is still empty. */
@@ -140,7 +162,12 @@ const merge = (found: readonly (readonly Fact[])[], limit: number) =>
     .flat()
     .slice(0, limit)
 
-type Settled = { readonly decisionId: string; readonly replaces?: string }
+/** `beside`: a fact with the same words that stays. */
+type Settled = { readonly decisionId: string; readonly replaces?: string; readonly beside?: string }
+
+// [SOT:policy:memory-same-time] the user's word and a passed check of the same time stand side by side
+const together = (proposal: Proposal, old: Fact) =>
+  proposal.trust === "user" && old.trust === "check" && proposal.validFrom === old.validFrom
 
 /** Adds a checked fact at the end of the chain. False when the facts changed while the decision was made. */
 function add(db: Connection, id: string, proposal: Proposal, settled: Settled, now: number) {
@@ -148,7 +175,8 @@ function add(db: Connection, id: string, proposal: Proposal, settled: Settled, n
     const current = db.all("SELECT id, text, valid_from FROM current_facts")
     const old = current.find((row) => row.id === settled.replaces)
     if (settled.replaces !== undefined && !old) return false
-    if (current.some((row) => row !== old && LeanMemoryWords.same(String(row.text), proposal.text))) return false
+    const others = current.filter((row) => row !== old && row.id !== settled.beside)
+    if (others.some((row) => LeanMemoryWords.same(String(row.text), proposal.text))) return false
     const before = db.all("SELECT hash FROM facts ORDER BY rowid DESC LIMIT 1")[0]?.hash ?? ""
     const row = {
       id,
@@ -328,6 +356,8 @@ export const make = Effect.fn("LeanMemory.make")(function* (
     const stronger = (fact: Fact) => LeanMemoryCheck.RANK[proposal.trust] > LeanMemoryCheck.RANK[fact.trust]
     if (twins.some((fact) => !stronger(fact))) return "repeat" as const
     const twin = twins.find((fact) => mine.has(fact.id))
+    if (twin && together(proposal, twin))
+      return { ...(yield* rule("the same words as a passed check of the same time", "new")), beside: twin.id }
     if (twin) {
       const settled = yield* rule("the same words from a stronger source", `replace:${twin.id}`)
       return { ...settled, replaces: twin.id }
@@ -357,7 +387,7 @@ export const make = Effect.fn("LeanMemory.make")(function* (
     if (!answer || !old) return { decisionId: decided.id }
     if (answer.kind === "repeat" && !stronger(old)) return "repeat" as const
     // Facts of all projects are not ended by one project: both stay, and reading them chooses.
-    return mine.has(old.id) && LeanMemoryWeigh.mayReplace(proposal, old)
+    return mine.has(old.id) && !together(proposal, old) && LeanMemoryWeigh.mayReplace(proposal, old)
       ? { decisionId: decided.id, replaces: old.id }
       : { decisionId: decided.id }
   })

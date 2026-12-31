@@ -1,5 +1,7 @@
 export * as ConfigTrust from "./trust.js"
 
+import { LeanAgentFile } from "@vaxon/lean/agent-file"
+import { LeanAgentRules } from "@vaxon/lean/agents/rules"
 import { LeanTrust } from "@vaxon/lean/trust/index"
 import type { Document } from "@vaxon/schema/config"
 import { Flock } from "@vaxon/util/flock"
@@ -7,9 +9,15 @@ import { FSUtil } from "@vaxon/util/fs-util"
 import { Global } from "@vaxon/util/global"
 import { Hash } from "@vaxon/util/hash"
 import { Context, Effect, Option, Schema, Semaphore } from "effect"
+import { existsSync, readFileSync } from "node:fs"
+import { parse } from "jsonc-parser"
 import path from "path"
 import { fileURLToPath } from "url"
+import { LeanGit } from "../lean-git.js"
 import { Location } from "../location.js"
+import { ConfigDiscovery } from "./discovery.js"
+import { ConfigMarkdown } from "./markdown.js"
+import { ConfigNormalize } from "./normalize.js"
 
 /** The settings of a project as they are on disk now. */
 export interface Project {
@@ -30,6 +38,8 @@ export interface Snapshot {
   /** What the files of `{file:...}` hold, by path; it is never shown. */
   readonly contents: ReadonlyMap<string, string>
   readonly hash: string
+  /** What `.git/config` names, in a project without settings; it is undefined when nothing there needs a yes. */
+  readonly programs?: LeanGit.Programs
 }
 
 /** More files than this are not read: such a project cannot be trusted, and its settings stay out. */
@@ -40,6 +50,8 @@ const MAGIC = /[*?[{]|[!+@]\(/
 const SPELLINGS = 1_000
 /** Approved versions kept for one project. */
 const KEPT = 50
+/** Marks the digests of program lines, which are no files. */
+const PROGRAM = "git-program:"
 
 const Answers = Schema.Record(Schema.String, Schema.Array(Schema.String))
 const decodeAnswers = Schema.decodeUnknownOption(Schema.fromJsonString(Answers))
@@ -173,7 +185,7 @@ export const make = Effect.fn("ConfigTrust.make")(function* () {
     return { plugins: near(plugins), skills: near(skills), instructions: instructions.flat() }
   })
 
-  /** Its hash is `UNCHECKED` when there is too much to read. */
+  /** Its hash is `UNCHECKED` when there is too much to read, or a program setting that could not be read. */
   const snapshot = Effect.fn("ConfigTrust.snapshot")(function* (input: Project) {
     const digests = new Map<string, string>()
     const files: { root: string; file: string }[] = []
@@ -231,14 +243,20 @@ export const make = Effect.fn("ConfigTrust.make")(function* () {
       yield* add(item)
     }
     for (const root of input.roots) yield* walk(root, root)
-    const named = yield* targets(input.documents)
-    for (const item of named.plugins) yield* walk(item, item, installed)
-    for (const item of named.skills) yield* walk(item, item, unseen)
-    for (const item of [...named.instructions, ...input.references]) {
+    const found = yield* targets(input.documents)
+    for (const item of found.plugins) yield* walk(item, item, installed)
+    for (const item of found.skills) yield* walk(item, item, unseen)
+    for (const item of [...found.instructions, ...input.references]) {
       if (left > 0 && (yield* fs.isFile(item))) yield* add(item)
       else digests.set(key(item), "missing")
     }
-    return { digests, files, contents, hash: left <= 0 ? LeanTrust.UNCHECKED : seal(digests) } satisfies Snapshot
+    const named = input.files.length || input.roots.length ? undefined : LeanGit.programs(location.project.directory)
+    const programs = named && (named.lines.length || named.unread) ? named : undefined
+    programs?.lines.forEach((item, index) => digests.set(`${PROGRAM}${index}`, item.setting))
+    if (programs?.unread) digests.set(`${PROGRAM}unread`, "")
+    const unchecked = left <= 0 || programs?.unread
+    const hash = unchecked ? LeanTrust.UNCHECKED : programs ? LeanGit.programsHash(programs.lines) : seal(digests)
+    return { digests, files, contents, hash, programs } satisfies Snapshot
   })
 
   const answers = fs.readFileStringSafe(file).pipe(
@@ -294,12 +312,88 @@ export const make = Effect.fn("ConfigTrust.make")(function* () {
     return [...names.filter((name) => !packaged(name)), ...names.filter(packaged)]
   }
 
+  /** What the user's own files say, lowest priority first; a file that cannot be read says nothing. */
+  const said = (): readonly LeanTrust.Said[] => {
+    const inside = (folder: string) => ConfigDiscovery.names.map((name) => path.join(folder, name))
+    const atHome = FSUtil.contains(global.home, location.directory)
+    const read = (item: string) => {
+      try {
+        return readFileSync(item, "utf8")
+      } catch {
+        return undefined
+      }
+    }
+    const from = (item: string | undefined, text = item && read(item)) => {
+      if (!text) return []
+      const value = text.replace(/\{file:((?:\{env:[^}]+\}|[^}])+)\}|\{env:([^}]+)\}/g, (token) => {
+        const { variable, file } = LeanTrust.reference(token)
+        if (variable !== undefined) return process.env[variable] || ""
+        const content = read(referred(item ?? path.join(location.directory, "vaxon.json"), file!))
+        return JSON.stringify((content ?? "").trim()).slice(1, -1)
+      })
+      const result = ConfigNormalize.normalize(parse(value, [], { allowTrailingComma: true }))
+      return result.type === "normalized" ? [result.encoded as LeanTrust.Said] : []
+    }
+    const named = process.env.VAXON_CONFIG
+    return [
+      ...inside(global.config).flatMap((item) => from(item)),
+      ...(atHome ? [global.home, path.join(global.home, ".vaxon")].flatMap(inside) : []).flatMap((item) => from(item)),
+      ...(named ? from(path.resolve(named)) : []),
+      ...from(undefined, process.env.VAXON_CONFIG_CONTENT),
+      ...inside(ConfigDiscovery.systemDirectory()).flatMap((item) => from(item)),
+    ]
+  }
+
+  /** The rules that the agent files of the project set. One that cannot be read loads no agent either. */
+  const agentFiles = (files: Snapshot["files"]): NonNullable<LeanTrust.Loaded["agentFiles"]> =>
+    files.flatMap(({ root, file }) => {
+      const [kind, ...rest] = path.relative(root, file).split(path.sep)
+      const extension = path.extname(file)
+      if (!["agent", "agents", "mode", "modes"].includes(kind!)) return []
+      if (![".md", ".json", ".jsonc"].includes(extension)) return []
+      const name = rest.join("/").slice(0, -extension.length)
+      try {
+        const text = readFileSync(file, "utf8")
+        if (extension !== ".md") {
+          const decoded = Schema.decodeUnknownOption(LeanAgentFile.AgentFile)(
+            parse(text, [], { allowTrailingComma: true }),
+          )
+          return Option.isSome(decoded) ? [{ name, rules: LeanAgentRules.permissions(decoded.value), lean: true }] : []
+        }
+        const data = ConfigMarkdown.parseOption(text)?.data
+        if (!data) return []
+        const result = ConfigNormalize.normalize({ [data.permissions ? "agents" : "agent"]: { [name]: data } })
+        if (result.type !== "normalized") return []
+        const agents = result.encoded.agents as LeanTrust.Said["agents"]
+        return [{ name, rules: agents?.[name]?.permissions ?? [] }]
+      } catch {
+        return []
+      }
+    })
+
+  /** Without the id of the tool, a `.lean` with memory counts as the user's own after the yes. */
+  const brought = () => {
+    const folder = path.join(location.project.directory, ".lean")
+    return existsSync(path.join(folder, "memory.db")) && !existsSync(path.join(folder, "id"))
+  }
+
   /** A worktree in the tool's own folder has the answer of the project it was made from. */
   const origin = Effect.gen(function* () {
     const canonical = yield* fs.resolve(location.project.canonical)
     if (canonical === project) return
     return FSUtil.contains(yield* fs.resolve(path.join(global.data, "worktree")), project) ? canonical : undefined
   })
+
+  const source = yield* origin
+  /** The answers for this project as they are on disk now. */
+  const stored = () => {
+    try {
+      const all = Option.getOrElse(decodeAnswers(readFileSync(file, "utf8")), () => ({}) as typeof Answers.Type)
+      return [...(source === undefined ? [] : of(all, source)), ...of(all, project)]
+    } catch {
+      return []
+    }
+  }
 
   return {
     own,
@@ -326,22 +420,41 @@ export const make = Effect.fn("ConfigTrust.make")(function* () {
       Effect.scoped,
       writing.withPermit,
     ),
-    /** The hash after the tool itself writes one settings file, whatever else happens to the folder meanwhile. */
-    after: (before: Snapshot, item: string, text: string) =>
-      seal(new Map(before.digests).set(key(item), Hash.sha256(text))),
+    /** The hash to approve once the tool itself wrote one settings file, whatever else happens to the folder meanwhile. */
+    after: (before: Snapshot, item: string, text: string) => {
+      const given = stored()
+      // One of them again, which changes nothing: the written settings get their own question.
+      if (given.length && given.every((hash) => hash.startsWith(LeanTrust.PROGRAMS))) return given.at(-1)!
+      const files = [...before.digests].filter(([name]) => !name.startsWith(PROGRAM))
+      return seal(new Map(files).set(key(item), Hash.sha256(text)))
+    },
     question: (input: Project, current: Snapshot, changed: boolean): LeanTrust.Question => ({
       hash: current.hash,
       project: location.project.directory,
-      ...(current.hash === LeanTrust.UNCHECKED
-        ? { files: [], starts: [] }
-        : {
-            files: listed(input, current),
-            starts: LeanTrust.describe(location.project.directory, {
-              documents: input.documents,
-              files: current.files,
-              texts: texts(input, current.contents),
+      ...(current.programs
+        ? {
+            programs: true,
+            files: [".git/config"],
+            starts: [
+              ...(current.programs.unread ? [LeanTrust.UNREAD] : []),
+              ...current.programs.lines.map((item) =>
+                LeanTrust.clean(`Runs ${item.setting} of .git/config: ${item.value}`),
+              ),
+            ],
+          }
+        : current.hash === LeanTrust.UNCHECKED
+          ? { files: [], starts: [] }
+          : {
+              files: listed(input, current),
+              starts: LeanTrust.describe(location.project.directory, {
+                documents: input.documents,
+                files: current.files,
+                texts: texts(input, current.contents),
+                user: said(),
+                agentFiles: agentFiles(current.files),
+                memory: brought(),
+              }),
             }),
-          }),
       changed,
     }),
     /** No tool of a model may write the answer. A shell command or another program of the user still can. */

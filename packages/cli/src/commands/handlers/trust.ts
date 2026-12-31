@@ -38,7 +38,7 @@ export default Runtime.handler(
     if (!question) return say(`No settings of ${LeanTrust.clean(directory)} wait for a yes.`)
     say(LeanTrustLine.list(question))
     if (question.hash === LeanTrust.UNCHECKED)
-      return refuse("This project has too many files to check, so its settings cannot be allowed.")
+      return refuse(question.programs ? LeanTrust.UNREAD : LeanTrust.TOO_MANY)
     if (!process.stdin.isTTY || !process.stdout.isTTY)
       return refuse(`Nothing was allowed. For a yes to exactly these files: vaxon trust --hash ${question.hash}`)
 

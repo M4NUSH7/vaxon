@@ -401,7 +401,7 @@ describe("in the real tool", () => {
     expect(await marks(root, proposed.slice(0, 1))).toEqual(["a file changed since"])
   })
 
-  test("a commit is stored with its files, at the commit the project is at", async () => {
+  test("a commit is stored with its files, at the commit that its printed line names", async () => {
     const { tool, read, lines } = await start(ON)
     const root = tool.project
     git(root, "init", "-q")
@@ -411,6 +411,7 @@ describe("in the real tool", () => {
       await commit(root, "third", { "d.ts": "d\n" }),
     ]
     const head = git(root, "rev-parse", "HEAD")
+    const printed = output.map((text) => /([0-9a-f]{7,})\]/.exec(text)![1])
     await Bun.write(path.join(root, "c.ts"), "C\n")
     const session = await tool.createSession({ title: "Commits" })
     const committed = output.map((text) => ({
@@ -428,11 +429,12 @@ describe("in the real tool", () => {
       (list) => list.length > 2,
     )
     expect(proposed.map((item) => [item.text, item.files, item.commit])).toEqual([
-      ["Committed: first", ["a.ts", "src/b.ts"], head],
-      ["Committed: second", ["c.ts"], undefined],
-      ["Committed: third", ["d.ts"], head],
+      ["Committed: first", ["a.ts", "src/b.ts"], printed[0]],
+      ["Committed: second", ["c.ts"], printed[1]],
+      ["Committed: third", ["d.ts"], printed[2]],
     ])
-    expect(await marks(root, proposed)).toEqual(["use", NONE, "use"])
+    expect(printed[2]).toBe(head.slice(0, printed[2]!.length))
+    expect(await marks(root, proposed)).toEqual(["use", "a file changed since", "use"])
     const from = committed.map((line, i) => full(session, i + 1, line)) as unknown as LeanLines.Line[]
     expect(proposed.map((item) => LeanMemoryCheck.refuse(item, from))).toEqual([undefined, undefined, undefined])
   })
@@ -690,6 +692,44 @@ describe("finished work", () => {
     expect(work([{ ...commit, input: "cat commits.txt" }])).toEqual([])
   })
 
+  const after = (input: string) =>
+    work([{ kind: "tool", name: "shell", input, output: "[main 1a2b3c4] Fix the login" }]).map((item) => item.text)
+
+  test("a commit made after a `cd` into a folder of the project is written", () => {
+    for (const input of [
+      "cd app && git commit -m x",
+      "cd app; git add a && git commit -m x",
+      'cd "my app" && git commit -m x',
+      "cd 'my app'\ngit commit -m x",
+      "cd app && cd src && git commit -m x",
+      "cd app/src && cd .. && git commit -m x",
+      "cd ./app &&\n  git commit -m x",
+    ])
+      expect([input, after(input)]).toEqual([input, ["Committed: Fix the login"]])
+  })
+
+  test("a `cd` that may leave the project gives no commit", () => {
+    for (const input of [
+      "cd .. && git commit",
+      "cd ../other && git commit",
+      "cd app/../.. && git commit",
+      "cd app && cd ../.. && git commit",
+      "cd $HOME && git commit",
+      'cd "$HOME/app" && git commit',
+      "cd $(pwd) && git commit",
+      "cd `pwd` && git commit",
+      "cd ~ && git commit",
+      "cd ~/app && git commit",
+      "cd %TEMP% && git commit",
+      "cd app* && git commit",
+      "cd - && git commit",
+      "cd && git commit",
+      "cd app || git commit",
+      "cd app && echo x && git commit",
+    ])
+      expect([input, after(input)]).toEqual([input, []])
+  })
+
   describe("names the files of its commit", () => {
     const repository = async () => {
       const root = await realpath(await mkdtemp(path.join(tmpdir(), "lean-agent-")))
@@ -731,6 +771,30 @@ describe("finished work", () => {
       const root = await repository()
       await commit(root, "secret", { "password=abcdefgh1234": "a\n", "a.ts": "a\n" })
       expect((await newest(root)).files).toEqual([])
+    })
+
+    test("an absolute `cd` counts only inside the project, and the commit has to exist in it", async () => {
+      const root = await repository()
+      await commit(root, "app", { "app/a.ts": "a\n" })
+      const hash = git(root, "rev-parse", "HEAD").slice(0, 9)
+      const from = async (folder: string, printed = hash) => {
+        const input = `cd "${folder}" && git commit`
+        const [proposal] = work([{ kind: "tool", name: "shell", input, output: `[main ${printed}] work` }])
+        const named = await inside(root, (lean, spawner) => LeanMemoryProgress.named(lean, spawner, proposal!))
+        expect(named).not.toHaveProperty("folder")
+        return [named.events, named.files]
+      }
+      expect(await from(path.join(root, "app"))).toEqual([["line-1"], ["app/a.ts"]])
+      expect(await from(root)).toEqual([["line-1"], ["app/a.ts"]])
+      expect(await from("app")).toEqual([["line-1"], ["app/a.ts"]])
+      // Git Bash writes a drive as a folder.
+      const bash = (folder: string) =>
+        folder.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`)
+      expect(await from(bash(path.join(root, "app")))).toEqual([["line-1"], ["app/a.ts"]])
+      expect(await from(bash(path.dirname(root)))).toEqual([[], []])
+      expect(await from(path.dirname(root))).toEqual([[], []])
+      expect(await from(`${root}-other`)).toEqual([[], []])
+      expect(await from(path.join(root, "app"), "1".repeat(9))).toEqual([[], []])
     })
 
     test("none for an unknown commit and without git", async () => {

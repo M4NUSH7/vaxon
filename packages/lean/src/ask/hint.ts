@@ -13,6 +13,8 @@ import { LeanAskAccess } from "./access.js"
 
 /** As long as the router may take to decide; both run in the same time. */
 const LIMIT_MS = 14_000
+/** Without a router deciding, the hint alone must not hold the message. */
+const NO_ROUTER_LIMIT_MS = 3_000
 const MOST = 5
 const MOST_WORDS = 6
 
@@ -107,13 +109,15 @@ export const start = Effect.fn("LeanAsk.startHint")(function* (lean: Lean) {
         if (!settings.ask.memory_hint || !settings.memory.enabled) return
         // This router has decided already: a search now would make the message wait a second time.
         if (state.before !== INERT.router && lean.services.router === state.before) return
-        const until = (yield* Clock.currentTimeMillis) + LIMIT_MS
+        const alone = lean.services.router === INERT.router || settings.router.mode === "off"
+        const limit = alone ? NO_ROUTER_LIMIT_MS : LIMIT_MS
+        const until = (yield* Clock.currentTimeMillis) + limit
         const fiber = yield* find(
           lean,
           { sessionID: event.sessionID, metadata: event.metadata },
           event.prompt.text,
         ).pipe(
-          Effect.timeoutOption(LIMIT_MS),
+          Effect.timeoutOption(limit),
           Effect.map(Option.getOrUndefined),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)

@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
-import { Option } from "effect"
+import { Effect, Option } from "effect"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { LeanFeatures } from "../src/features"
 import { LeanFolder } from "../src/folder"
 import { LeanLines } from "../src/lines"
 import { LeanLogStore } from "../src/log/store"
 import { CHECKS } from "../src/origin"
+import { LeanRuntime } from "../src/runtime"
 import { DEFAULTS } from "../src/settings"
 import { LeanSql } from "../src/sql"
 import { LeanSqlite } from "../src/sqlite"
@@ -20,7 +22,13 @@ afterEach(async () => {
 
 const KEY = "sk-madeup0123456789abcdefghij"
 
-async function start(lean: unknown, options: TestTool.Options = {}, effect = "allow") {
+async function start(
+  lean: unknown,
+  options: TestTool.Options = {},
+  effect = "allow",
+  /** Keys that stand in the settings, one provider each. */
+  keys: readonly string[] = [],
+) {
   const provider = FakeProvider.start()
   open.push(provider.stop)
   const tool = await TestTool.start({
@@ -28,7 +36,15 @@ async function start(lean: unknown, options: TestTool.Options = {}, effect = "al
     settings: {
       model: "test/test-model",
       permissions: [{ action: "*", resource: "*", effect }],
-      providers: { test: provider.settings(["test-model"]) },
+      providers: {
+        test: provider.settings(["test-model"]),
+        ...Object.fromEntries(
+          keys.map((apiKey, index) => {
+            const house = provider.settings(["house-model"])
+            return [`house${index}`, { ...house, settings: { ...(house.settings as object), apiKey } }]
+          }),
+        ),
+      },
       ...(lean === undefined ? {} : { lean }),
     },
   })
@@ -78,6 +94,49 @@ const writing = (content: string) => [
   { tools: [{ name: "write", input: { path: "note.txt", content } }] },
   { text: "written" },
 ]
+
+for (const [state, keys] of [
+  ["off", undefined],
+  ["on", { enabled: true }],
+] as const)
+  test(`a key that stands in the settings stays out of the log with key removal ${state}`, async () => {
+    // No shape of its own, so that only its value in the settings can tell.
+    const key = "0a1b2c3d4e5f6071".repeat(2)
+    const { provider, tool } = await start(
+      { log: { enabled: true }, ...(keys && { keys }) },
+      { files: { "found.txt": `the file holds ${key} here\n` } },
+      "allow",
+      // The second is too short to be told from an ordinary word.
+      [key, "file"],
+    )
+    provider.script([{ tools: [{ name: "read", input: { path: "found.txt" } }] }, { text: "read" }])
+    await tool.prompt(await tool.createSession(), "read the file")
+    await until(() => logged(tool.project), stops(1))
+    await tool.end()
+
+    const folder = path.join(tool.project, ".lean/sessions")
+    const names = await readdir(folder)
+    const log = (await Promise.all(names.map((name) => readFile(path.join(folder, name), "utf8")))).join("\n")
+    expect(log).toContain("the file holds [removed] here")
+    expect(log).not.toContain(key)
+  })
+
+test("with the log off no key of the settings is read", () =>
+  Effect.gen(function* () {
+    const calls: string[] = []
+    const ctx = { provider: { transform: () => Effect.sync(() => void calls.push("provider")) } }
+    const lean = yield* LeanRuntime.make({
+      folders: { project: "/project", lean: "/project/.lean", data: "/data" },
+      sources: Effect.succeed([{ scope: "user", value: {} }]),
+      write: () => Effect.void,
+      features: [{ ...LeanFeatures.ALL.find((item) => item.folder === "log")!, stage: "first" }],
+    })
+    yield* lean.run("first", ctx as never, {
+      allowances: () => Effect.succeed([]),
+      changeFiles: () => Effect.succeed([]),
+    })
+    expect(calls).toEqual([])
+  }).pipe(Effect.scoped, Effect.runPromise))
 
 test("with the log off nothing is written", async () => {
   const { provider, tool } = await start(undefined)
