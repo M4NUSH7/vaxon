@@ -69,6 +69,8 @@ export interface ReplyInput {
   readonly requestID: ID
   readonly reply: Reply
   readonly message?: string
+  // [lean] no person gave this answer; it only goes into the metadata of the reply event
+  readonly automatic?: boolean
 }
 
 export interface AskResult {
@@ -252,13 +254,14 @@ const layer = Layer.effect(
       })
 
     /** Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again. */
-    const announce = (item: Pending, reply: Reply) =>
+    const announce = (item: Pending, reply: Reply, automatic?: boolean) =>
       bus
-        .publish(Permission.Event.Replied, {
-          sessionID: item.request.sessionID,
-          requestID: item.request.id,
-          reply,
-        })
+        .publish(
+          Permission.Event.Replied,
+          { sessionID: item.request.sessionID, requestID: item.request.id, reply },
+          // [lean] see ReplyInput.automatic
+          automatic ? { metadata: { "vaxon.answered": "automatic" } } : undefined,
+        )
         .pipe(
           Effect.onError(() => {
             if (closed) return Deferred.fail(item.deferred, new CancelledError())
@@ -492,7 +495,7 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing || !claim(existing)) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* announce(existing, input.reply)
+          yield* announce(existing, input.reply, input.automatic) // [lean] the mark goes with the reply
 
           if (input.reply === "reject") {
             // Feedback applies to the whole batch, so parallel asks don't end the step.

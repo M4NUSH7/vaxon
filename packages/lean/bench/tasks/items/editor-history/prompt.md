@@ -1,0 +1,3 @@
+Undo in the editor of `src/` is broken. Fix it.
+
+`createEditor({ now })` has `insert(at, text)`, `remove(at, length)`, `undo()`, `redo()` and `text()`. Positions outside the text are a `RangeError` and change nothing. `undo` and `redo` return false when there is nothing to do. Any new edit discards what could be redone. Typing is grouped: an insert of one character that follows right after the previous one-character insert, less than 500 ms later, is undone together with it, and so on for the whole run; a line break, a longer insert, a removal, an undo or a redo ends the run. Inserting an empty text or removing nothing is not an edit at all.

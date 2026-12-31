@@ -132,6 +132,9 @@ import { findMessageBoundary, messageNavigationSlack } from "./message-navigatio
 import { stringWidth } from "../../util/string-width"
 import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@vaxon/util/session-title-fallback"
+import { isPermissionNotFoundError } from "@vaxon/client/promise"
+import { LeanAnswered } from "@vaxon/lean/answered"
+import { LeanTui } from "@vaxon/lean/tui"
 import { SessionTurn } from "@vaxon/util/session-turn"
 import { TextBoundary } from "@vaxon/util/text-boundary"
 import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
@@ -389,13 +392,19 @@ export function Session(props: {
     permissions().forEach((request) => {
       if (request.metadata?.required === true || autoApproved.has(request.id)) return
       autoApproved.add(request.id)
-      void data.session.permission
-        .reply({
-          sessionID: request.sessionID,
-          decision: "once",
-          requestID: request.id,
-        })
+      // [lean] sent past the data layer, which cannot take the header that marks an automatic answer
+      void client.api.permission
+        .reply(
+          {
+            sessionID: request.sessionID,
+            decision: "once",
+            requestID: request.id,
+          },
+          { headers: LeanAnswered.headers() },
+        )
         .catch((error) => {
+          // Answered elsewhere in the meantime; the event of that answer removes the question.
+          if (isPermissionNotFoundError(error)) return
           autoApproved.delete(request.id)
           toast.error(error)
         })
@@ -2127,6 +2136,16 @@ export function Session(props: {
                   )}
                 </For>
                 <BackgroundToolHint messages={messages()} />
+                {/* [lean] the result of the checks; it is not a message, so the model never reads it */}
+                <Show when={LeanTui.receipt(currentSessionID())}>
+                  {(line) => (
+                    <box paddingLeft={3} marginTop={1} flexShrink={0}>
+                      <text fg={theme.text.muted} wrapMode="word">
+                        {line()}
+                      </text>
+                    </box>
+                  )}
+                </Show>
                 <Show when={session()?.revert?.messageID}>
                   <RevertMessage
                     count={messagesFromRevert().filter((message) => message.type === "user").length}

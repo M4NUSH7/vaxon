@@ -11,7 +11,8 @@ export type Report = { cases: Case[]; seconds: Map<string, number> }
 export type Skips = Record<string, number | { tests: number; skipped: string[] }>
 
 // Packages whose files are independent enough to be cut into several processes, with the largest number of them.
-const SPLIT: Record<string, number> = { core: 6, ai: 3, server: 2 }
+// [lean] in one process the tests of lean pass the stop of test-all.ts
+const SPLIT: Record<string, number> = { core: 6, lean: 6, ai: 3, server: 2 }
 // Packages whose own script starts this many workers.
 const WORKERS: Record<string, number> = { cli: 2, tui: 2 }
 // The same names that `bun test` recognises.

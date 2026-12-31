@@ -611,6 +611,33 @@ describe("fetch vaxon:// URLs", () => {
     expect(redirected).toMatchObject({ ok: false, isTypeError: true })
   })
 
+  test("a program cannot say that a person picked a model or typed a message, nor whose fetch this is", async () => {
+    const seen: Request[] = []
+    const api: CodeModeApi.Interface = {
+      fetch: (request) => Effect.sync(() => (seen.push(request), new Response("ok"))),
+    }
+    const headers = JSON.stringify({
+      "X-Vaxon-Picked-Model": "test%2Fdear",
+      "x-vaxon-message-id": "msg_1",
+      "x-vaxon-code-mode-session": "ses_other",
+      "x-keep": "yes",
+    })
+    await run(
+      `await fetch("vaxon:///api/session/ses_1/model", { method: "POST", headers: ${headers}, body: "{}" })
+       await fetch("vaxon:///api/session/ses_1/prompt", { method: "POST", headers: ${headers}, body: "{}" })
+       await fetch("vaxon:///api/experimental/generate/text", { method: "POST", headers: ${headers}, body: "{}" })`,
+      { api },
+    )
+    expect(seen).toHaveLength(3)
+    for (const request of seen) {
+      expect(request.headers.get("x-vaxon-picked-model")).toBeNull()
+      expect(request.headers.get("x-vaxon-message-id")).toBeNull()
+      expect(request.headers.get("x-keep")).toBe("yes")
+    }
+    // The generate routes learn which session asks, because they belong to none.
+    expect(seen.map((request) => request.headers.get("x-vaxon-code-mode-session"))).toEqual([null, null, "ses_fetch"])
+  })
+
   test("saves the matched allowlist pattern instead of a method-wide wildcard", async () => {
     const cases = [
       ["GET", "/api/session", "GET /api/session"],

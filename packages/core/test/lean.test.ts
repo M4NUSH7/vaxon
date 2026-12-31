@@ -1,6 +1,17 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { Lean } from "@vaxon/core/lean"
 import { AppNodeBuilder } from "@vaxon/core/effect/app-node-builder"
 import { FileMutation } from "@vaxon/core/file-mutation"
@@ -30,6 +41,9 @@ import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity } from "./lib/tool"
+
+/** Windows lets only an administrator make a link to a file. */
+const unlessWindows = process.platform === "win32" ? it.live.skip : it.live
 
 type State = "on" | "off" | "broken" | "missing" | "unreadable"
 
@@ -169,8 +183,12 @@ describe("a settings file that cannot be read", () => {
   const ON = '{ "lean": { "keys": { "enabled": true } } }'
   const OFF = '{ "lean": { "keys": { "enabled": false } } }'
   const CUT = ON.slice(0, -1)
-  /** The settings of one project; `denied` is a file that the system does not let anyone read. */
-  const open = Effect.fnUntraced(function* (texts: { user?: string; project?: string }, denied = false) {
+  /** The settings of one project; `denied` is a file that the system does not let anyone read, `linked` the user's. */
+  const open = Effect.fnUntraced(function* (
+    texts: { user?: string; project?: string },
+    denied = false,
+    linked = false,
+  ) {
     const directory = yield* Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (folder) => Effect.promise(() => folder[Symbol.asyncDispose]()),
@@ -182,6 +200,13 @@ describe("a settings file that cannot be read", () => {
     for (const name of ["user", "project"] as const) {
       mkdirSync(path.dirname(files[name]))
       if (texts[name] !== undefined) writeFileSync(files[name], texts[name])
+    }
+    if (linked) {
+      const real = path.join(directory.path, "dotfiles", "settings.jsonc")
+      mkdirSync(path.dirname(real))
+      writeFileSync(real, readFileSync(files.user))
+      rmSync(files.user)
+      symlinkSync(real, files.user)
     }
     const context = yield* Layer.build(
       AppNodeBuilder.build(LayerNode.group([Lean.node, Config.node]), [
@@ -220,6 +245,7 @@ describe("a settings file that cannot be read", () => {
       files,
       removing,
       problems: () => lean.problems().join("\n"),
+      settings: lean.settings,
       entries: config.entries(),
       write: Effect.fnUntraced(function* (name: "user" | "project", text: string | undefined) {
         if (text === undefined) rmSync(files[name])
@@ -281,6 +307,18 @@ describe("a settings file that cannot be read", () => {
     }).pipe(Effect.scoped),
   )
 
+  unlessWindows("is still the user's when it is a link to another folder", () =>
+    Effect.gen(function* () {
+      const text = '{ "lean": { "keys": { "enabled": true }, "keep_env": ["CI"], "budget": { "per_task": 9 } } }'
+      const good = yield* open({ user: text }, false, true)
+      expect(good.problems()).toBe("")
+      expect(yield* good.removing).toBe(true)
+      expect(good.settings()).toMatchObject({ keep_env: ["CI"], budget: { per_task: 9 } })
+      const broken = yield* open({ user: CUT }, false, true)
+      expect(yield* broken.removing).toContain("Repair")
+    }).pipe(Effect.scoped),
+  )
+
   for (const name of ["user", "project"] as const)
     it.live(`keeps its last good section while the tool runs (${name})`, () =>
       Effect.gen(function* () {
@@ -301,6 +339,58 @@ describe("a settings file that cannot be read", () => {
         expect(project.problems()).toBe("")
       }).pipe(Effect.scoped),
     )
+})
+
+describe("a change of a settings file", () => {
+  const folder = Effect.map(
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (made) => Effect.promise(() => made[Symbol.asyncDispose]()),
+    ),
+    (made) => made.path,
+  )
+  const change = (file: string, edit: (text: string) => string) =>
+    Effect.gen(function* () {
+      yield* Lean.change(yield* FSUtil.Service, file, (text) => Effect.sync(() => edit(text)))
+    }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node)))
+
+  it.live("is applied again when another program wrote the file meanwhile", () =>
+    Effect.gen(function* () {
+      const directory = yield* folder
+      const file = path.join(directory, "vaxon.jsonc")
+      writeFileSync(file, "a")
+      const seen: string[] = []
+      yield* change(file, (text) => {
+        if (seen.push(text) === 1) writeFileSync(file, "ab")
+        return `${text}+`
+      })
+      expect(seen).toEqual(["a", "ab"])
+      expect(readFileSync(file, "utf8")).toBe("ab+")
+      expect(readdirSync(directory)).toEqual(["vaxon.jsonc"])
+      // One that never rests is told, and keeps what the other program wrote.
+      const exit = yield* change(file, (text) => {
+        writeFileSync(file, `${text}b`)
+        return "lost"
+      }).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(readFileSync(file, "utf8")).toStartWith("ab+b")
+      expect(readdirSync(directory)).toEqual(["vaxon.jsonc"])
+    }).pipe(Effect.scoped),
+  )
+
+  unlessWindows("keeps a link and the rights of the file", () =>
+    Effect.gen(function* () {
+      const directory = yield* folder
+      const [file, real] = [path.join(directory, "vaxon.jsonc"), path.join(directory, "real.jsonc")]
+      writeFileSync(real, "a")
+      chmodSync(real, 0o600)
+      symlinkSync(real, file)
+      yield* change(file, (text) => `${text}b`)
+      expect(lstatSync(file).isSymbolicLink()).toBe(true)
+      expect(readFileSync(real, "utf8")).toBe("ab")
+      expect(statSync(real).mode & 0o777).toBe(0o600)
+    }).pipe(Effect.scoped),
+  )
 })
 
 describe("key removal", () => {
@@ -503,7 +593,18 @@ describe("changes to several files", () => {
     tool: {},
   } as never
 
-  const setup = Effect.fnUntraced(function* (options: { readonly allowed: boolean; readonly broken?: string }) {
+  const usage = {
+    workspace: { id: "example", usageURL: "https://example.com" },
+    go: { rolling: meter(25), weekly: meter(50), monthly: { ...meter(90), limited: true } },
+    budgets: [],
+  }
+
+  const setup = Effect.fnUntraced(function* (options: {
+    readonly allowed: boolean
+    readonly broken?: string
+    readonly usage?: Effect.Effect<unknown, unknown>
+    readonly models?: readonly string[]
+  }) {
     const directory = yield* Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
       (folder) => Effect.promise(() => folder[Symbol.asyncDispose]()),
@@ -521,12 +622,7 @@ describe("changes to several files", () => {
       ),
       UsageLimits.node.replace(
         Layer.mock(UsageLimits.Service, {
-          get: () =>
-            Effect.succeed({
-              workspace: { id: "example", usageURL: "https://example.com" },
-              go: { rolling: meter(25), weekly: meter(50), monthly: { ...meter(90), limited: true } },
-              budgets: [],
-            }),
+          get: () => (options.usage ?? Effect.succeed(usage)) as never,
         }),
       ),
       Formatter.node.replace(
@@ -550,7 +646,13 @@ describe("changes to several files", () => {
         }),
       ),
     ])
-    const host = yield* LeanPlugin.host().pipe(Effect.provide(layer))
+    // Only what the host asks the engine for: the models that can be used, all of them with a price.
+    const ctx = options.models && {
+      model: {
+        list: () => Effect.succeed({ data: options.models!.map((providerID) => ({ providerID, cost: [{}] })) }),
+      },
+    }
+    const host = yield* LeanPlugin.host(ctx as never).pipe(Effect.provide(layer))
     const texts = () => [readFileSync(file("one.txt"), "utf8"), readFileSync(file("two.txt"), "utf8")]
     return { host, asked, texts }
   })
@@ -583,6 +685,21 @@ describe("changes to several files", () => {
         const exit = yield* host.changeFiles(["one.txt", "two.txt"], context, upper).pipe(Effect.exit)
         expect(Exit.isFailure(exit)).toBe(true)
         expect(texts()).toEqual(["one\n", "two\n"])
+      }).pipe(Effect.scoped),
+    )
+
+  const unreadable = Effect.fail(new UsageLimits.UnavailableError({ message: "no usage" }))
+  const goEntry = [{ providerID: "opencode-go", window: "rolling", used: 0 }]
+  for (const [name, options, expected] of [
+    ["cannot be read", { usage: unreadable, models: ["opencode-go"] }, goEntry],
+    ["is not there at all", { usage: Effect.succeed(undefined), models: ["opencode-go", "other"] }, goEntry],
+    ["is read without Go", { usage: Effect.succeed({ ...usage, go: undefined }), models: ["opencode-go"] }, []],
+    ["cannot be read and there are no Go models", { usage: unreadable, models: ["other"] }, []],
+  ] as const)
+    it.live(`of OpenCode Go when the usage ${name}`, () =>
+      Effect.gen(function* () {
+        const { host } = yield* setup({ allowed: true, ...options })
+        expect(yield* host.allowances()).toEqual([...expected] as never)
       }).pipe(Effect.scoped),
     )
 })

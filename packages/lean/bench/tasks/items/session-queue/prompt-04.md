@@ -1,0 +1,1 @@
+4. `fail(id, reason)` gives a taken job back for another attempt. `backoff.js` exports `backoff(attempt)`: the wait after failed attempt n is 1000 doubled each time, at most 60000. A retried job keeps its priority and its place among jobs of the same priority.

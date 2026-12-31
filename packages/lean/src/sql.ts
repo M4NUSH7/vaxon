@@ -60,6 +60,25 @@ CREATE TRIGGER ends_no_update BEFORE UPDATE ON fact_ends BEGIN SELECT RAISE(ABOR
 CREATE TRIGGER ends_no_delete BEFORE DELETE ON fact_ends BEGIN SELECT RAISE(ABORT, 'facts are never deleted'); END;
 `
 
+// [SOT:schema:memory-chain-state] one row: how many facts there are and the last checksum, so a missing newest fact shows; `owner` is the id of the folder, or empty
+export const CHAIN_STATE = `
+CREATE TABLE IF NOT EXISTS chain_state (
+  one       INTEGER PRIMARY KEY CHECK (one = 1),
+  facts     INTEGER NOT NULL CHECK (facts >= 0),
+  last_hash TEXT NOT NULL,
+  owner     TEXT NOT NULL DEFAULT ''
+) STRICT;
+`
+
+// Only where the column is missing.
+export const CHAIN_STATE_OWNER = `ALTER TABLE chain_state ADD COLUMN owner TEXT NOT NULL DEFAULT ''`
+
+// Only for a new file or one of version 1: later a missing row means that somebody removed it.
+export const CHAIN_STATE_FILL = `
+INSERT INTO chain_state (one, facts, last_hash)
+  SELECT 1, count(*), coalesce((SELECT hash FROM facts ORDER BY rowid DESC LIMIT 1), '') FROM facts;
+`
+
 // [SOT:schema:index-db] tables of `.lean/index.db`; it can be rebuilt from the session files at any time
 export const INDEX = `
 CREATE TABLE sessions (

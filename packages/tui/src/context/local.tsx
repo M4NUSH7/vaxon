@@ -138,14 +138,22 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             })
           batch(() => {
             const changed = this.current()?.id !== id
-            // [lean] the model moves to the next agent as what it was: a pick or a default
+            const before = model.selection()
             const picked = model.picked(sessionID)
             if (changed) model.remember()
             setAgentStore("current", id)
             if (sessionID) setAgentStore("draftBySession", sessionID, { agent: id })
             // Retain both selections while agent and model commits arrive separately.
             const selected = changed && sessionID ? model.current() : undefined
-            if (selected) model.set(selected, { picked })
+            if (!selected) return
+            // [lean] a pick goes along with the model it was made for; else what was kept for this agent counts
+            const after = model.selection()
+            const same =
+              before !== undefined &&
+              after !== undefined &&
+              modelPreferenceKey(before) === modelPreferenceKey(after) &&
+              normalizeModelVariant(before.variant) === normalizeModelVariant(after.variant)
+            model.set(selected, { picked: (same && picked) || model.picked(sessionID) })
           })
         },
         move(direction: 1 | -1) {

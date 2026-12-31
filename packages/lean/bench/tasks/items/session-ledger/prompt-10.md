@@ -1,0 +1,1 @@
+10. `csv.js`: `exportCsv(ledger)` writes the header `number,date,account,amount,text` and one row per line in the order of step 7, each row ended with `\n`. A field with a comma, quote or line break is quoted, quotes doubled.

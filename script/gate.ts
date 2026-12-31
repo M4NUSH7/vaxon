@@ -1,4 +1,4 @@
-// The one gate: every check and every test side by side on one clean commit, then a record of what was proven.
+// The one gate: every check and then every test on one clean commit, then a record of what was proven.
 //   bun script/gate.ts [--build] [--only=checks|tests|build]
 // --build also compiles the tool for this system and runs its service. --only runs one part and writes no record.
 // The record is .scratch/gate/<commit>.<platform>.json; it exists only after a complete run, and only "ok": true is proof.
@@ -160,7 +160,10 @@ async function build(): Promise<Part> {
 
 let lowest = freemem()
 const sampler = setInterval(() => (lowest = Math.min(lowest, freemem())), 1000)
-const parts = await Promise.all([...(wants("checks") ? [checks()] : []), ...(wants("tests") ? [tests()] : [])])
+const parts: Part[] = []
+// One after the other: side by side they use up the memory of a PC, and tests that start the whole tool run into their time limit.
+if (wants("checks")) parts.push(await checks())
+if (wants("tests")) parts.push(await tests())
 // The build comes last: it needs most of the memory for itself.
 if (wants("build")) parts.push(await build())
 clearInterval(sampler)

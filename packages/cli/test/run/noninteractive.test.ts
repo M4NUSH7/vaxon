@@ -9,6 +9,7 @@ import {
   type SessionMessageAssistantTool,
   type SessionMessageInfo,
 } from "@vaxon/client/promise"
+import { LeanTrustLine } from "@vaxon/lean/trust/line"
 import { runNonInteractivePrompt } from "../../src/run/noninteractive"
 
 type V2Event = EventSubscribeOutput
@@ -272,6 +273,7 @@ async function run(input: {
   inboxGrace?: number
   terminalDelay?: number
   signal?: AbortSignal
+  checks?: (emit: (...events: V2Event[]) => void) => boolean
 }) {
   const sdk = Vaxon.make({ baseUrl: "https://vaxon.test" })
   const values: V2Event[] = [{ id: "evt_connected", type: "server.connected", data: {} }]
@@ -286,6 +288,7 @@ async function run(input: {
         })
         continue
       }
+      if ((value.type as string) === "test.broken") throw new Error("stream broke")
       if (value.type.startsWith("session.execution.")) {
         if (input.terminalDelay) await Bun.sleep(input.terminalDelay)
         setTimeout(wait.resolve, 0)
@@ -354,6 +357,7 @@ async function run(input: {
     renderTool: input.renderTool ?? (() => Promise.resolve()),
     renderToolError: input.renderToolError ?? (() => Promise.resolve()),
     inboxGrace: input.inboxGrace,
+    checks: input.checks && (() => input.checks!(emit)),
   })
   return sdk
 }
@@ -1116,9 +1120,104 @@ describe("runNonInteractivePrompt", () => {
         settled(),
       ],
     })
-    expect(sdk.permission.reply).toHaveBeenCalledWith({ sessionID: "ses_1", requestID: "per_normal", decision: "once" })
+    expect(sdk.permission.reply).toHaveBeenCalledWith(
+      { sessionID: "ses_1", requestID: "per_normal", decision: "once" },
+      { headers: { "x-vaxon-answered": "automatic" } },
+    )
     expect(sdk.permission.reply).toHaveBeenCalledWith(
       expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
     )
   })
+})
+
+describe("the result of the checks", () => {
+  const receipt = (sessionID: string, line: string) =>
+    ({ id: "evt_receipt", created: 0, type: "rpc.vaxon.checks.receipt", data: { sessionID, line } }) as never as V2Event
+  const turn = (inboxID: string) => [
+    prompted(inboxID),
+    receipt("ses_other", "Checks: PROVEN"),
+    receipt("ses_1", "Checks: UNPROVEN"),
+    settled(),
+  ]
+
+  for (const format of ["default", "json"] as const)
+    test(`goes to the error output only, with --format ${format}`, async () => {
+      const result = await capture({ format, turn })
+      expect(result.stderr).toContain("Checks: UNPROVEN")
+      expect(result.stderr).not.toContain("Checks: PROVEN")
+      expect(result.stdout).not.toContain("Checks:")
+      expect(process.exitCode).toBe(0)
+    })
+
+  const idle = (id: string) => [
+    idleMessage("succeeded"),
+    { id, type: "user" as const, text: "hello", time: { created: 1 } },
+  ]
+  const unfinished = { turn: (inboxID: string) => [prompted(inboxID)], messages: idle, wait: () => Promise.resolve() }
+
+  for (const [name, checks] of [
+    ["off", () => false],
+    ["not known", undefined],
+  ] as const)
+    test(`starts no timer after the turn when the checks are ${name}`, async () => {
+      const timers = spyOn(globalThis, "setTimeout")
+      await capture({ ...unfinished, checks })
+      expect(timers).not.toHaveBeenCalled()
+    })
+
+  test("waits for a result that comes after the turn has settled when the checks are on", async () => {
+    const result = await capture({
+      ...unfinished,
+      checks: (emit) => {
+        setTimeout(() => emit(receipt("ses_1", "Checks: LATE"), settled()), 0)
+        return true
+      },
+    })
+    expect(result.stderr).toContain("Checks: LATE")
+  })
+
+  test("does not spin when the event stream has failed", async () => {
+    const timers = spyOn(globalThis, "setTimeout")
+    await capture({
+      ...unfinished,
+      // The run has failed by its form, so nothing but the wait for the result listens for the end of the stream.
+      pendingForms: [form("frm_1", "ses_1")],
+      turn: (inboxID) => [prompted(inboxID), { type: "test.broken" } as never as V2Event],
+      checks: () => true,
+    })
+    // At most one short pause after another until the deadline; a spinning loop starts thousands.
+    expect(timers.mock.calls.length).toBeLessThan(200)
+  })
+
+  test("are known to be on only for the folder whose settings were asked", async () => {
+    const answer = (mode: string) =>
+      spyOn(globalThis, "fetch").mockImplementation((async () =>
+        Response.json({ output: { settings: { checks: { mode } } } })) as never)
+    const ask = () => LeanTrustLine.read({ url: "http://engine.invalid" }, "/asked", AbortSignal.timeout(5_000))
+
+    expect(LeanTrustLine.checks("/asked")).toBe(false)
+    answer("report")
+    await ask()
+    expect(LeanTrustLine.checks("/asked")).toBe(true)
+    expect(LeanTrustLine.checks("/other")).toBe(false)
+    answer("off")
+    await ask()
+    expect(LeanTrustLine.checks("/asked")).toBe(false)
+  })
+
+  for (const [auto, headers] of [
+    [true, { "x-vaxon-answered": "automatic" }],
+    [false, undefined],
+  ] as const)
+    test(`${auto ? "an automatic approval carries" : "a rejection has no"} mark`, async () => {
+      const asked = {
+        id: "evt_asked",
+        created: 0,
+        type: "permission.asked",
+        data: { id: "per_1", sessionID: "ses_1", action: "edit", resources: ["a"] },
+      } as never as V2Event
+      const result = await capture({ auto, turn: (inboxID) => [prompted(inboxID), asked, settled()] })
+      expect(result.sdk.permission.reply).toHaveBeenCalledTimes(1)
+      expect((result.sdk.permission.reply as ReturnType<typeof mock>).mock.calls[0]![1]).toEqual(headers && { headers })
+    })
 })

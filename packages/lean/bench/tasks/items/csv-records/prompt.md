@@ -1,0 +1,3 @@
+Imports through `parse(text)` in `src/csv.js` break on real exports. Make it read CSV properly.
+
+It returns a list of records, each a list of text fields. Fields are separated by commas and records by `\n` or `\r\n`. A field in double quotes may hold commas and line breaks (kept exactly as written), and `""` inside it is one quote. A line break at the very end adds no record; an empty line elsewhere is a record with one empty field. A leading byte order mark is ignored. Empty input gives no record. Throw a `SyntaxError` for a quoted field that is not closed, or that is followed by anything other than a comma, a line break or the end.

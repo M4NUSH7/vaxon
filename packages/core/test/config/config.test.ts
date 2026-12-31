@@ -1,12 +1,14 @@
 import path from "path"
 import fs from "fs/promises"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@vaxon/core/config"
 import { ConfigDiscovery } from "@vaxon/core/config/discovery"
 import { ConfigHost } from "@vaxon/core/config/host"
 import { ConfigIntegration } from "@vaxon/core/config/integration"
+import { ConfigHost as NativeHost } from "#config-host"
+import { Lean } from "@vaxon/core/lean"
 import { Directory, Document, type Entry, Event, Info } from "@vaxon/schema/config"
 import { ConfigModel } from "@vaxon/schema/config/model"
 import { ConfigProvider } from "@vaxon/schema/config/provider"
@@ -1604,6 +1606,80 @@ describe("Config", () => {
     }),
   )
 
+  describe("a source without a file that cannot be used", () => {
+    const ON = '{ "lean": { "keys": { "enabled": true } } }'
+    /** The layers of one project, with the lean settings that come from them. */
+    const open = (directory: string, options: Config.Options) =>
+      AppNodeBuilder.build(LayerNode.group([Config.node, Lean.node]), [
+        Config.node.replace(Config.configured({ claude: false, debounce: Duration.millis(5), ...options })),
+        Location.node.replace(
+          Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+        ),
+        Global.node.replace(
+          Global.layerWith({ config: path.join(directory, "global"), home: directory, data: directory }),
+        ),
+        Credential.node.replace(emptyCredentialNode),
+        WellKnown.node.replace(emptyWellknownNode),
+        Watcher.node.replace(Watcher.testLayer),
+      ])
+    const removing = Lean.Service.use((lean) =>
+      lean.removing.pipe(Effect.catch((error) => Effect.succeed(error.message))),
+    )
+    const problems = Lean.Service.use((lean) => Effect.sync(() => lean.problems()))
+
+    for (const [name, content] of [
+      ["is not valid JSON", '{ "note": "content-secret"'],
+      ["is refused as a whole", '["content-secret"]'],
+    ] as const)
+      it.live(`is named without its content when it ${name}, and the engine sees nothing of it`, () =>
+        withTempDir((tmp) =>
+          Effect.gen(function* () {
+            expect(yield* problems).toEqual([expect.stringMatching(/^VAXON_CONFIG_CONTENT: /)])
+            const refused = yield* removing
+            expect(refused).toContain("VAXON_CONFIG_CONTENT")
+            expect(JSON.stringify([refused, yield* problems])).not.toContain("content-secret")
+            const entries = yield* Config.Service.use((config) => config.entries())
+            expect(entries.filter((entry) => entry.type === "document")).toEqual([])
+          }).pipe(Effect.provide(open(tmp.path, { system: false, content }))),
+        ),
+      )
+
+    it.live("sets nothing when it is empty", () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          expect(yield* problems).toEqual([])
+          expect(yield* removing).toBe(false)
+        }).pipe(Effect.provide(open(tmp.path, { system: false, content: " " }))),
+      ),
+    )
+
+    // Only Windows has this source; the stand-in is what the registry would answer.
+    const itOnWindows = process.platform === "win32" ? it.live : it.live.skip
+    itOnWindows("keeps the last good lean section of the managed settings", () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const text = { value: ON }
+          yield* Effect.acquireRelease(
+            Effect.sync(() => spyOn(NativeHost, "registryConfig").mockImplementation(async () => text.value)),
+            (spy) => Effect.sync(() => spy.mockRestore()),
+          )
+          yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const lean = yield* Lean.Service
+            expect(yield* removing).toBe(true)
+            text.value = ON.slice(0, -1)
+            yield* config.reload!()
+            yield* lean.refresh
+            expect(yield* removing).toBe(true)
+            expect(yield* problems).toEqual([expect.stringMatching(/^HKLM.+: .*last good lean settings stay in force/)])
+          }).pipe(Effect.provide(open(tmp.path, {})))
+          // Without an earlier version nobody knows whether keys have to go.
+          expect(yield* removing.pipe(Effect.provide(open(tmp.path, {})))).toContain("HKLM")
+        }),
+      ),
+    )
+  })
+
   it.live("logs redacted source-aware diagnostics for every config source", () => {
     const output: Array<Record<string, unknown>> = []
     const logger = Logger.map(Logger.formatStructured, (entry) => {
@@ -1665,7 +1741,7 @@ describe("Config", () => {
               add: () => Effect.die("unused Wellknown.add"),
               remove: () => Effect.die("unused Wellknown.remove"),
               // Exercise the loader boundary against a malformed implementation response.
-              resolve: () => Effect.succeed([null as unknown as WellKnown.Config]),
+              resolve: () => Effect.succeed([{ shell: "remote" }, null as unknown as WellKnown.Config]),
               cached: () => Effect.succeed([]),
               clearCached: () => Effect.void,
             }),
@@ -1673,13 +1749,20 @@ describe("Config", () => {
           deps: [],
         })
 
-        yield* Config.Service.use((config) => config.entries()).pipe(
+        const { entries, files } = yield* Config.Service.use((config) =>
+          Effect.all({ entries: config.entries(), files: config.files!() }),
+        ).pipe(
           Effect.provide(
             testLayer(project, global, project, undefined, undefined, credentialNode, wellknownNode, {
               file: malformed,
               content: "",
             }),
           ),
+        )
+        // The other document of the same origin still counts.
+        expect(Config.latest(entries, "shell")).toBe("remote")
+        expect([...files.broken].toSorted()).toEqual(
+          [path.join(global, "vaxon.json"), malformed, "https://invalid.example.com (2)"].toSorted(),
         )
 
         expect(output.map((item) => `${item.source}:${item.path}:${item.kind}`).toSorted()).toEqual(
@@ -2435,10 +2518,7 @@ describe("Config", () => {
               fs.writeFile(path.join(parent, "vaxon.jsonc"), JSON.stringify({ $schema: "parent" })),
               fs.writeFile(path.join(directory, "vaxon.json"), JSON.stringify({ $schema: "directory" })),
               fs.writeFile(path.join(root, ".vaxon", "vaxon.json"), JSON.stringify({ $schema: "root-dot" })),
-              fs.writeFile(
-                path.join(directory, ".vaxon", "vaxon.jsonc"),
-                JSON.stringify({ $schema: "directory-dot" }),
-              ),
+              fs.writeFile(path.join(directory, ".vaxon", "vaxon.jsonc"), JSON.stringify({ $schema: "directory-dot" })),
             ])
           })
 

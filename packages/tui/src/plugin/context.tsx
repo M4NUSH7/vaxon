@@ -37,7 +37,16 @@ import {
   type SlotRender,
 } from "./api"
 import { createSourceWatcher } from "./watch"
-import { discoverPluginTargets, localSource, mergePluginTargets } from "./discovery"
+import {
+  contentOf,
+  discoverPluginTargets,
+  localSource,
+  mergePluginTargets,
+  own,
+  theirs,
+  type LocalPluginDirectories,
+  type ProjectTrust,
+} from "./discovery"
 import { createPluginSources } from "./source"
 import { isMissingPath } from "../util/config-directories"
 import { createMarkdownRenderer } from "./markdown"
@@ -92,11 +101,21 @@ type Registration = {
 
 // One entry of the desired plugin generation produced by the resolve phase.
 type Desired = Pick<Registration, "plugin" | "source" | "target" | "version" | "options"> & { enabled: boolean }
+// [lean] a file that changes each time it is asked about waits for the next quiet moment
+const ASKS = 3
+
 type Trace = <T>(stage: string, tags: LogTags, task: () => Promise<T>) => Promise<T>
 
 export const PluginContext = createContext<Value>()
 
-export function PluginProvider(props: ParentProps<{ packages: PackageSource; directories: string[] }>) {
+export function PluginProvider(
+  props: ParentProps<{
+    packages: PackageSource
+    directories: readonly string[]
+    // [lean] the folders of the project wait for a yes; without this all load at once, as in stock
+    project?: LocalPluginDirectories["project"] & { readonly trust: ProjectTrust }
+  }>,
+) {
   const host = usePluginHost()
   const log = useLog({ component: "plugin" })
   const config = useConfig()
@@ -113,6 +132,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     ),
   )
   const directory = config.path ? path.dirname(config.path) : process.cwd()
+  const project = props.project // [lean]
   const [store, setStore] = createStore({
     ready: false,
     states: [] as ReadonlyArray<State>,
@@ -283,6 +303,19 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     watcher.dispose()
   }
   const sources = createPluginSources(watcher.wait)
+  // [lean] one cache for each plugin of the project, so a refused import can be thrown away without the others
+  const guarded = new Map<string, ReturnType<typeof createPluginSources>>()
+  const refused: Array<ReturnType<typeof createPluginSources>> = []
+  const readGuarded = (entrypoint: string) => {
+    const cache = guarded.get(entrypoint) ?? createPluginSources(watcher.wait)
+    guarded.set(entrypoint, cache)
+    return cache.read(entrypoint)
+  }
+  const refuse = (entrypoint: string) => {
+    const cache = guarded.get(entrypoint)
+    if (cache) refused.push(cache)
+    guarded.delete(entrypoint)
+  }
   onCleanup(stopWatching)
 
   // Rebuild the plugin generation as resolve → compare → swap, mirroring the
@@ -302,25 +335,70 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     await trace("watch", { reconciliation: id, directories: props.directories }, () =>
       Promise.all(props.directories.map(watcher.wait)).then(() => undefined),
     )
+    const discovered = await trace("discover", { reconciliation: id, directories: props.directories }, () =>
+      Promise.all(
+        props.directories.map(async (item) => ({ directory: item, targets: await discoverPluginTargets([item]) })),
+      ),
+    )
+    const listed = serverTuiPlugins().map((plugin) => ({
+      entry: plugin.source.type === "package" ? plugin.source.target : plugin.source.path,
+      install: false,
+      optional: true,
+    }))
+    // [lean] without a yes to the files as they are now, a plugin of the project stays as it runs, or stays out
+    const place = project && { directories: props.directories, project }
+    const waits = (item: string) => project?.directories.includes(item) === true
+    const outside = place
+      ? listed.map((item) => item.entry).filter((item) => path.isAbsolute(item) && !own(item, place))
+      : []
+    const needed = outside.length > 0 || discovered.some((item) => waits(item.directory) && item.targets.length > 0)
+    const take = () =>
+      contentOf([...new Set([...project!.directories.map((item) => path.dirname(item)), ...outside])], watcher.add)
+    let answer =
+      place && needed ? await trace("trust", { reconciliation: id }, () => project!.trust.ask(true, take)) : undefined
+    // [lean] what changed while the answer was on its way is asked about again
+    for (let asks = 1; asks < ASKS && answer?.content !== undefined && answer.content !== (await take()); asks++)
+      answer = await trace("trust", { reconciliation: id }, () => project!.trust.ask(true, take))
+    const content = answer?.content
+    const unchanged = content === undefined ? undefined : async () => content === (await take())
+    const closed = answer?.open === false
+    const running = (target: string) =>
+      Object.values(store.registrations).some((registration) => registration.target === target)
     // Discovery admits TUI-only plugins while server inventory carries combined plugins.
     // Their overlap is intentional; explicit configuration remains the final authority.
     const entries = mergePluginTargets(
       [
-        ...(
-          await trace("discover", { reconciliation: id, directories: props.directories }, () =>
-            discoverPluginTargets(props.directories),
-          )
-        ).map((entry) => ({
+        ...discovered.flatMap((item) =>
+          item.targets
+            .map((entry) => ({
+              entry,
+              install: true,
+              optional: true,
+              held: closed && waits(item.directory),
+              guard: waits(item.directory),
+            }))
+            .filter((source) => !source.held || running(source.entry)),
+        ),
+        ...listed
+          .map((source) => ({
+            ...source,
+            held: closed && path.isAbsolute(source.entry) && !own(source.entry, place!) && running(source.entry),
+            guard: outside.includes(source.entry),
+          }))
+          .filter(
+            (source) =>
+              !closed ||
+              source.held ||
+              !path.isAbsolute(source.entry) ||
+              !theirs(source.entry, place!, answer?.question),
+          ),
+        ...(config.data.plugins ?? []).map((entry) => ({
           entry,
           install: true,
-          optional: true,
+          optional: false,
+          held: false,
+          guard: false,
         })),
-        ...serverTuiPlugins().map((plugin) => ({
-          entry: plugin.source.type === "package" ? plugin.source.target : plugin.source.path,
-          install: false,
-          optional: true,
-        })),
-        ...(config.data.plugins ?? []).map((entry) => ({ entry, install: true, optional: false })),
       ],
       directory,
     )
@@ -343,6 +421,16 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       const selected = [...desired.values()].filter((item) => matches(target, item.plugin.id))
       if (selected.length || target === "*" || target.endsWith(".*") || target.startsWith("vaxon.")) {
         for (const item of selected) item.enabled = true
+        continue
+      }
+
+      // [lean] the plugin stays as it runs, or stays out
+      const hold = () => {
+        const kept = Object.values(store.registrations).find((registration) => registration.target === target)
+        if (kept) desired.set(kept.plugin.id, toDesired(kept))
+      }
+      if (source.held) {
+        hold()
         continue
       }
 
@@ -369,13 +457,17 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
             previous,
             props.packages,
             source.install,
-            sources.read,
+            source.guard && unchanged ? { read: readGuarded, unchanged, refuse } : { read: sources.read },
             trace,
             id,
           ).catch((error) => ({
             status: "failed" as const,
             error: errorMessage(error),
           }))
+      if (resolved.status === "held") {
+        hold()
+        continue
+      }
       if (resolved.status === "unsupported") {
         if (source.optional) continue
         failures.push({ target, status: "unsupported" })
@@ -553,6 +645,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       },
     ),
   )
+  // [lean] a yes loads the project's plugins without a restart
+  if (project) onCleanup(project.trust.subscribe(() => void enqueue(reconcile).catch(() => undefined)))
   const syncServerPlugins = () =>
     client.api.plugin
       .list({ location: data.location.default() })
@@ -600,7 +694,10 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
           ),
         )
         .then(() => setStore("registrations", reconcileStore({})))
-        .finally(sources.dispose)
+        .finally(() => {
+          sources.dispose()
+          for (const cache of [...guarded.values(), ...refused]) cache.dispose()
+        })
       return disposing
     }
     const unregister = lifecycle.add(dispose)
@@ -674,7 +771,12 @@ async function resolvePlugin(
   previous: Registration | undefined,
   packages: PackageSource,
   install: boolean,
-  readSource: ReturnType<typeof createPluginSources>["read"],
+  // [lean] `unchanged` says whether the files are still those that have the yes
+  reader: {
+    readonly read: ReturnType<typeof createPluginSources>["read"]
+    readonly unchanged?: () => Promise<boolean>
+    readonly refuse?: (entrypoint: string) => void
+  },
   trace: Trace,
   reconciliation: number,
 ) {
@@ -687,21 +789,29 @@ async function resolvePlugin(
     : await trace("prepare", { reconciliation, target: spec, install }, () => packages.prepare(spec, install))
   const entrypoint = Host.resolve(target).tui
   if (!entrypoint) return { status: "unsupported" as const }
+  // [lean] checked right before the import, and again after it, before anything of the plugin is started
+  const changed = async () => local !== undefined && reader.unchanged !== undefined && !(await reader.unchanged())
+  if (await changed()) return { status: "held" as const }
   // Content remains stable across the several mtimes one save may expose to
   // filesystem watchers, while the generation keeps reverted modules fresh.
   let source = local
-    ? await trace("read", { reconciliation, target: spec, entrypoint }, () => readSource(entrypoint))
+    ? await trace("read", { reconciliation, target: spec, entrypoint }, () => reader.read(entrypoint))
     : {
         version: entrypoint,
         module: await trace("load", { reconciliation, target: spec, entrypoint }, () => Host.load(entrypoint)),
       }
   while (true) {
+    if (await changed()) {
+      // What this round imported is thrown away; a version that already runs stays cached.
+      if (source.version !== previous?.version) reader.refuse?.(entrypoint)
+      return { status: "held" as const }
+    }
     const version = source.version
     if (previous && previous.version === version && sameOptions(previous.options, options))
       return { status: "unchanged" as const, plugin: previous.plugin, version }
     const mod = source.module
     if (local) {
-      const observed = await readSource(entrypoint)
+      const observed = await reader.read(entrypoint)
       // In-place saves can change the file between hashing and import. Retry
       // so setup always runs under the generation of the imported bytes.
       if (version !== observed.version) {

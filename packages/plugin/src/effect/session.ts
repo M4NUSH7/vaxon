@@ -236,6 +236,8 @@ export interface SessionHooks {
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
   readonly "experimental.step": SessionStep
+  // [lean] runs before every `experimental.idle` hook, which is skipped when this one admits input
+  readonly "experimental.idle.before": SessionIdle
   readonly "experimental.idle": SessionIdle
 }
 

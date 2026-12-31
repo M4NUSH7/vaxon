@@ -26,8 +26,10 @@ import { Session } from "@vaxon/core/session"
 import { SessionProjector } from "@vaxon/core/session/projector"
 import { SessionTable } from "@vaxon/core/session/sql"
 import { Workspace } from "@vaxon/core/workspace"
+import { LeanTrust } from "@vaxon/lean/trust/index"
 import { Global } from "@vaxon/util/global"
 import { Hash } from "@vaxon/util/hash"
+import { AppProcess } from "@vaxon/util/process"
 import { initGit } from "./fixture/git"
 import { countingSpawner } from "./fixture/spawn"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -657,6 +659,130 @@ describe("Project.resolve", () => {
       expect(result.vcs?.type).toBe("hg")
       expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${expected}`)))
       expect(result.id).not.toBe(Project.ID.global)
+    }),
+  )
+
+  const identified = Effect.fnUntraced(function* (asks: boolean, settings?: string, content?: string) {
+    const tmp = yield* tmpdirScoped()
+    const config = path.join(tmp.path, "config")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.join(tmp.path, "project", ".hg"), { recursive: true })
+      await fs.mkdir(config)
+      if (settings) await fs.writeFile(path.join(config, "vaxon.jsonc"), settings)
+    })
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const before = process.env.VAXON_CONFIG_CONTENT
+        if (content) process.env.VAXON_CONFIG_CONTENT = content
+        return before
+      }),
+      (before) =>
+        Effect.sync(() => {
+          if (before === undefined) delete process.env.VAXON_CONFIG_CONTENT
+          else process.env.VAXON_CONFIG_CONTENT = before
+        }),
+    )
+    const calls: unknown[] = []
+    yield* Project.Service.use((project) =>
+      project.resolve(abs(path.join(tmp.path, "project")), { persist: false }),
+    ).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(Project.node, [
+          Global.node.replace(Global.layerWith({ config, data: path.join(tmp.path, "data") })),
+          AppProcess.node.replace(
+            Layer.succeed(AppProcess.Service, {
+              run: (command: { readonly options: { readonly env?: unknown } }) =>
+                Effect.sync(() => {
+                  calls.push(command.options.env)
+                  return { exitCode: 1, stdout: Buffer.from(""), stderr: Buffer.from("") }
+                }),
+            } as never),
+          ),
+        ]),
+      ),
+      Effect.provideService(LeanTrust.Current, asks ? { notice: () => {} } : undefined),
+    )
+    return calls
+  })
+  const OFF = '{ "lean": { "trust": { "enabled": false } } }'
+
+  testEffect(Layer.empty).live(
+    "finds a mercurial project without the settings of its repository while projects need a yes",
+    () =>
+      Effect.gen(function* () {
+        const without = [{ HGPLAIN: "1", HGRCSKIPREPO: "1" }]
+        expect(yield* identified(true)).toEqual(without)
+        expect(yield* identified(true, "{ broken")).toEqual(without)
+        expect(yield* identified(true, OFF, '{ "lean": { "trust": { "enabled": true } } }')).toEqual(without)
+      }),
+  )
+
+  testEffect(Layer.empty).live("finds a mercurial project as in stock when nobody asks for a yes", () =>
+    Effect.gen(function* () {
+      const stock = [{ HGPLAIN: "1" }]
+      expect(yield* identified(false)).toStrictEqual(stock)
+      expect(yield* identified(true, OFF)).toStrictEqual(stock)
+      expect(yield* identified(true, undefined, OFF)).toStrictEqual(stock)
+    }),
+  )
+
+  /** Resolves with real processes, as the tool does with or without a question to the user. */
+  const resolved = (directory: string, asks: boolean, data: string) =>
+    Project.Service.use((project) => project.resolve(abs(directory), { persist: false })).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(Project.node, [
+          Global.node.replace(Global.layerWith({ config: path.join(data, "config"), data: path.join(data, "data") })),
+        ]),
+      ),
+      Effect.provideService(LeanTrust.Current, asks ? { notice: () => {} } : undefined),
+    )
+
+  testEffect(Layer.empty).live("runs no program for a commit that is missing in a partial clone before the yes", () =>
+    Effect.gen(function* () {
+      for (const [asks, url] of [
+        [true, "/nowhere.invalid"],
+        [true, "ext::MARKER"],
+        [true, "ssh://git@host.invalid/repo"],
+        [false, "/nowhere.invalid"],
+      ] as const) {
+        const tmp = yield* tmpdirScoped()
+        const data = yield* tmpdirScoped()
+        const mark = path.join(data.path, "ran")
+        yield* Effect.promise(async () => {
+          await initRepo(tmp.path, { commit: true })
+          const marker = path.join(data.path, "marker.sh")
+          await fs.writeFile(marker, `#!/bin/sh\ntouch "${mark.replaceAll("\\", "/")}"\nexit 1\n`)
+          await fs.chmod(marker, 0o755)
+          const program = marker.replaceAll("\\", "/")
+          await fs.appendFile(
+            path.join(tmp.path, ".git", "config"),
+            `[protocol]\n\tallow = always\n[core]\n\tsshCommand = ${program}\n[remote "lazy"]\n\turl = ${url.replace("MARKER", program)}\n\tpromisor = true\n\tuploadpack = ${program}\n`,
+          )
+          await fs.writeFile(path.join(tmp.path, ".git", "HEAD"), `${"1234567890".repeat(4)}\n`)
+        })
+        expect((yield* resolved(tmp.path, asks, data.path)).vcs?.type).toBe("git")
+        expect({ asks, url, ran: yield* Effect.promise(() => Bun.file(mark).exists()) }).toEqual({ asks, url, ran: !asks })
+      }
+    }),
+  )
+
+  testEffect(Layer.empty).live("gives a git project the same ID whether or not somebody asks for a yes", () =>
+    Effect.gen(function* () {
+      const data = yield* tmpdirScoped()
+      const [plain, named] = [yield* tmpdirScoped(), yield* tmpdirScoped()]
+      const linked = `${plain.path}-linked`
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(linked, { recursive: true, force: true })))
+      yield* Effect.promise(async () => {
+        await initRepo(plain.path, { commit: true })
+        await initRepo(named.path, { commit: true, remote: "git@github.com:owner/repo.git" })
+        await $`git worktree add --detach ${linked}`.cwd(plain.path).quiet()
+      })
+      for (const directory of [plain.path, named.path, linked])
+        expect(yield* resolved(directory, true, data.path)).toEqual(yield* resolved(directory, false, data.path))
+      expect((yield* resolved(plain.path, true, data.path)).id).toBe(
+        Project.ID.make(yield* Effect.promise(() => rootCommit(plain.path))),
+      )
+      expect((yield* resolved(named.path, true, data.path)).id).toBe(remoteID("github.com/owner/repo"))
     }),
   )
 

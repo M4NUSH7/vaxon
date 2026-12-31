@@ -40,5 +40,17 @@ export function of(prompt: Prompt): Origin {
   return "unknown"
 }
 
+export interface Owned {
+  readonly parentID?: string
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+/** The session that a session of the memory agent reads and belongs to; nothing for every other session. */
+export function readBy(session: Owned): string | undefined {
+  // A child inherits the metadata of its parent, and belongs to that parent.
+  if (session.parentID !== undefined || session.metadata?.source !== "memory") return undefined
+  return typeof session.metadata.session === "string" ? session.metadata.session : undefined
+}
+
 /** Sources of notices about work that ended in the background. */
 const BACKGROUND = ["subagent", "codemode", "shell", "generate_image", "generate_video", "console.watch"]
