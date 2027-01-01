@@ -14,6 +14,7 @@ function job() {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
     AssignProcessToJobObject: { args: ["ptr", "ptr"], returns: "i32" },
     TerminateJobObject: { args: ["ptr", "u32"], returns: "i32" },
+    QueryInformationJobObject: { args: ["ptr", "i32", "ptr", "u32", "ptr"], returns: "i32" },
     CloseHandle: { args: ["ptr"], returns: "i32" },
   })
   const handle = symbols.CreateJobObjectW(null, null)
@@ -24,6 +25,12 @@ function job() {
   if (!symbols.SetInformationJobObject(handle, 9, ptr(limits), limits.length))
     throw new Error("Windows did not take the limits of the job for the programs of the benchmark.")
   const state = { ended: false }
+  /** How many processes are in the job; JOBOBJECT_BASIC_ACCOUNTING_INFORMATION holds it at byte 40. */
+  const active = () => {
+    const counts = new Uint8Array(48)
+    if (!symbols.QueryInformationJobObject(handle, 1, ptr(counts), counts.length, null)) return -1
+    return new DataView(counts.buffer).getUint32(40, true)
+  }
   return {
     add(pid: number) {
       // PROCESS_SET_QUOTA and PROCESS_TERMINATE
@@ -33,11 +40,15 @@ function job() {
       symbols.CloseHandle(child)
       return added
     },
-    end() {
-      if (state.ended) return
+    /** Ends all in the job and waits until they are gone, so that their files and ports are free; false when one stays. */
+    async end() {
+      if (state.ended) return true
       state.ended = true
       symbols.TerminateJobObject(handle, 1)
+      for (let tries = 0; active() !== 0 && tries < 250; tries++) await Bun.sleep(20)
+      const empty = active() === 0
       symbols.CloseHandle(handle)
+      return empty
     },
   }
 }
@@ -67,8 +78,8 @@ function kill(pid: number) {
 
 /** Ends a job; false when the program was too fast to be put in it, so that what it left is not known. */
 async function close(child: Bun.Subprocess, all: ReturnType<typeof job>, held: boolean) {
-  all.end()
-  if (held) return true
+  const empty = await all.end()
+  if (held) return empty
   if (child.exitCode !== null || child.signalCode !== null) return false
   const tree = ["taskkill", "/T", "/F", "/PID", String(child.pid)]
   return (await Bun.spawn(tree, { stdout: "ignore", stderr: "ignore" }).exited) === 0
@@ -113,9 +124,8 @@ export function group() {
     /** Ends the program, if it still runs, and everything it left behind. */
     async end() {
       const child = leader.child
-      if (!child) return all?.end()
+      if (!child) return void (await all?.end())
       const complete = all ? await close(child, all, leader.held) : await sweep(child, id)
-      // Only then its folder and its ports are free for what comes next.
       const gone = await exited(child, 5_000)
       if (!complete || !gone) console.error("A program that the benchmark started may still run.")
     },

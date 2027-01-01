@@ -103,7 +103,6 @@ test.skipIf(process.platform === "darwin")("what the agent and the check leave r
   expect(report.results[0]).toMatchObject({ passed: true })
   const pids = (await Bun.file(numbers).text()).trim().split("\n").map(Number)
   expect(pids).toHaveLength(2)
-  for (let tries = 0; pids.some(runs) && tries < 300; tries++) await Bun.sleep(10)
   expect(pids.filter(runs)).toEqual([])
 })
 

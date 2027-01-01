@@ -7,11 +7,6 @@ afterEach(() => {
   for (const pid of started.splice(0)) if (runs(pid)) process.kill(pid, "SIGKILL")
 })
 
-async function ends(pid: number) {
-  for (let tries = 0; runs(pid) && tries < 300; tries++) await Bun.sleep(10)
-  return !runs(pid)
-}
-
 const WAIT = "setInterval(() => {}, 1000)"
 /** Starts a program away from its own process group, tells its number, and then ends as `end` says. */
 const leaving = (end: string) => `
@@ -48,7 +43,8 @@ for (const [name, end] of [
     await child.exited
     expect(runs(left)).toBe(true)
     await programs.end()
-    expect(await ends(left)).toBe(true)
+    // At once: what comes next may need its files and ports.
+    expect(runs(left)).toBe(false)
   })
 
 other("a program that still runs ends with all it started, and a program of somebody else goes on", async () => {
@@ -56,8 +52,7 @@ other("a program that still runs ends with all it started, and a program of some
   const mine = await start(programs, WAIT)
   const theirs = await start(undefined, WAIT)
   await programs.end()
-  expect(runs(mine.child.pid)).toBe(false)
-  expect(await ends(mine.left)).toBe(true)
+  expect([runs(mine.child.pid), runs(mine.left)]).toEqual([false, false])
   expect([runs(theirs.child.pid), runs(theirs.left)]).toEqual([true, true])
   // A second time there is nothing left to end.
   await programs.end()
