@@ -53,3 +53,5 @@ if (report.stopped) {
   process.stderr.write(`${report.stopped}\n`)
   process.exitCode = 1
 }
+// A program that could not be ended would keep the benchmark open.
+process.stdout.write("", () => process.exit())

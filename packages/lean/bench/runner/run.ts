@@ -8,6 +8,7 @@ import { decode, type Line, type Of } from "../../src/lines.js"
 import { LeanSettings } from "../../src/settings.js"
 import { LeanBenchArms } from "./arms.js"
 import type { Result, Task } from "./index.js"
+import { LeanBenchEnds } from "./ends.js"
 import { LeanBenchOrder } from "./order.js"
 import { LeanBenchRecords } from "./records.js"
 import { LeanBenchReport } from "./report.js"
@@ -410,22 +411,22 @@ async function work(home: string, project: string, request: Request, asked: Aske
 /** Runs the task's check in the project folder, without any key; exit code 0 is a pass. */
 export async function check(task: Task, project: string, env: Record<string, string | undefined>) {
   const windows = process.platform === "win32"
+  const programs = LeanBenchEnds.group()
   const child = Bun.spawn(windows ? ["cmd.exe", "/d", "/s", "/c", `"${task.check}"`] : ["sh", "-c", task.check], {
     cwd: project,
     // The check may use the runtime the benchmark itself runs on.
-    env: LeanBenchTool.withRuntime(env),
+    env: { ...LeanBenchTool.withRuntime(env), ...programs.options.env },
     stdin: "ignore",
     stdout: "ignore",
     stderr: "ignore",
     windowsVerbatimArguments: true,
-    detached: !windows,
+    detached: programs.options.detached,
   })
-  const late = { killed: false }
-  const timer = setTimeout(() => {
-    late.killed = true
-    void LeanBenchTool.kill(child)
-  }, task.timeoutMs)
-  const code = await child.exited
+  programs.add(child)
+  const late = Promise.withResolvers<undefined>()
+  const timer = setTimeout(() => late.resolve(undefined), task.timeoutMs)
+  const code = await Promise.race([child.exited, late.promise])
   clearTimeout(timer)
-  return !late.killed && code === 0
+  await programs.end()
+  return code === 0
 }

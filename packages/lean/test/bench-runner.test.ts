@@ -10,6 +10,7 @@ import { LeanBenchTool } from "../bench/runner/tool"
 import { held, tasks, tuning } from "../bench/tasks/index"
 import { LeanSettings } from "../src/settings"
 import { FakeProvider } from "../src/testing/provider"
+import { ends } from "./fixture/runs"
 
 const open: (() => Promise<unknown>)[] = []
 afterEach(async () => {
@@ -75,6 +76,34 @@ test("a task is solved when its check passes, and the failed attempt is in the p
   expect(JSON.stringify(provider.requests.map((request) => request.body))).not.toContain("hidden-check")
   const kept = await Bun.file(path.join(input.out, "results.jsonl")).text()
   expect(kept.trim().split("\n")).toHaveLength(2)
+})
+
+// On macOS only the process group of the tool and of the check ends.
+test.skipIf(process.platform === "darwin")("what the agent and the check leave running ends with the run", async () => {
+  const numbers = path.join(await LeanBenchTool.folder(), "numbers")
+  open.push(() => files.rm(path.dirname(numbers), { recursive: true, force: true, maxRetries: 50, retryDelay: 100 }))
+  // A process group of its own, as a server that the agent starts has.
+  const leave = `
+    const { spawn } = require("node:child_process")
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" })
+    child.unref()
+    require("node:fs").appendFileSync(${JSON.stringify(numbers)}, child.pid + "\\n")
+  `
+  const command = `${process.platform === "win32" ? "& " : ""}"${process.execPath}" leave.cjs`
+  const { input } = await start((request) =>
+    (request.body.messages ?? []).some((message) => message.role === "tool")
+      ? { text: "done", usage }
+      : { tools: [{ name: "shell", input: { command, description: "Start a server" } }], usage },
+  )
+  const report = await LeanBenchRun.bench({
+    ...input,
+    arms: ["A"],
+    tasks: [task("server", "Start the server", { files: { "leave.cjs": leave }, check: "bun leave.cjs" })],
+  })
+  expect(report.results[0]).toMatchObject({ passed: true })
+  const pids = (await Bun.file(numbers).text()).trim().split("\n").map(Number)
+  expect(pids).toHaveLength(2)
+  expect(await Promise.all(pids.map(ends))).toEqual([true, true])
 })
 
 test("arm B runs the cheap model", async () => {

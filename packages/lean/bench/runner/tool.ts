@@ -8,6 +8,7 @@ import path from "node:path"
 import { Option } from "effect"
 import { decode } from "../../src/lines.js"
 import { TestBlock } from "../../src/testing/block.js"
+import { LeanBenchEnds } from "./ends.js"
 import { LeanBenchRecords } from "./records.js"
 
 const cli = path.join(import.meta.dir, "../../../cli")
@@ -65,16 +66,6 @@ export function withRuntime(env: Record<string, string | undefined>): Record<str
   return { ...env, [name]: [path.dirname(process.execPath), value].join(path.delimiter) }
 }
 
-/** Ends a process with everything it started. */
-export async function kill(child: Bun.Subprocess) {
-  if (child.exitCode !== null) return
-  if (process.platform === "win32")
-    await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(child.pid)], { stdout: "ignore", stderr: "ignore" }).exited
-  // Elsewhere the child leads its own process group.
-  else process.kill(-child.pid, "SIGKILL")
-  await child.exited
-}
-
 export interface Options {
   readonly home: string
   readonly project: string
@@ -88,6 +79,7 @@ export async function start(options: Options) {
   await mkdir(path.join(options.home, "tmp"), { recursive: true })
   const password = randomBytes(32).toString("base64url")
   const block = options.offline ? await TestBlock.start(options.home) : undefined
+  const programs = LeanBenchEnds.group()
   const child = Bun.spawn(
     [
       process.execPath,
@@ -111,13 +103,15 @@ export async function start(options: Options) {
         ...options.env,
         VAXON_BENCH_CALLS: calls(options.home),
         VAXON_PASSWORD: password,
+        ...programs.options.env,
       },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      detached: process.platform !== "win32",
+      detached: programs.options.detached,
     },
   )
+  programs.add(child)
   const seen = { text: "" }
   const address = Promise.withResolvers<string | undefined>()
   const collect = async (stream: ReadableStream<Uint8Array>) => {
@@ -133,16 +127,15 @@ export async function start(options: Options) {
   void child.exited.then(() => address.resolve(undefined))
   const stop = async () => {
     await child.stdin.end()
-    const late = setTimeout(() => void kill(child), 10_000)
-    await child.exited
-    clearTimeout(late)
+    await LeanBenchEnds.exited(child, 10_000)
+    await programs.end()
     block?.stop()
   }
   const waiting = setTimeout(() => address.resolve(undefined), 60_000)
   const url = await address.promise
   clearTimeout(waiting)
   if (!url) {
-    await kill(child)
+    await programs.end()
     block?.stop()
     throw new Error(`The tool did not start:\n${seen.text}`)
   }

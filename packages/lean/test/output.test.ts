@@ -12,7 +12,10 @@ let programs = ""
 beforeAll(async () => {
   programs = await standins(["rtk", "pytest"])
 })
-afterAll(() => rm(programs, { recursive: true, force: true }))
+// Without a path Bun empties the folder it runs in.
+afterAll(async () => {
+  if (programs) await rm(programs, { recursive: true, force: true })
+})
 afterEach(async () => {
   for (const stop of open.splice(0).toReversed()) await stop()
 })
