@@ -427,6 +427,5 @@ export async function check(task: Task, project: string, env: Record<string, str
   }, task.timeoutMs)
   const code = await child.exited
   clearTimeout(timer)
-  await LeanBenchTool.kill(child)
   return !late.killed && code === 0
 }

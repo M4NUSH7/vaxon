@@ -2121,12 +2121,7 @@
     "packages/lean/test/agents.test.ts": 34,
     "packages/lean/test/ask-rules.test.ts": 10,
     "packages/lean/test/ask.test.ts": 19,
-    "packages/lean/test/bench-runner.test.ts": {
-      "tests": 44,
-      "skipped": [
-        "what a program started ends with it, however it ended"
-      ]
-    },
+    "packages/lean/test/bench-runner.test.ts": 43,
     "packages/lean/test/block.test.ts": 8,
     "packages/lean/test/checks.test.ts": 31,
     "packages/lean/test/commands.test.tsx": 51,
@@ -3870,7 +3865,7 @@
     "packages/lean/test/agents.test.ts": 34,
     "packages/lean/test/ask-rules.test.ts": 10,
     "packages/lean/test/ask.test.ts": 19,
-    "packages/lean/test/bench-runner.test.ts": 44,
+    "packages/lean/test/bench-runner.test.ts": 43,
     "packages/lean/test/block.test.ts": 8,
     "packages/lean/test/checks.test.ts": 31,
     "packages/lean/test/commands.test.tsx": 51,

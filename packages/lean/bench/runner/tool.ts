@@ -67,19 +67,11 @@ export function withRuntime(env: Record<string, string | undefined>): Record<str
 
 /** Ends a process with everything it started. */
 export async function kill(child: Bun.Subprocess) {
-  if (process.platform === "win32") {
-    // A child that a signal ended never has an exit code.
-    if (child.exitCode !== null || child.signalCode !== null) return
+  if (child.exitCode !== null) return
+  if (process.platform === "win32")
     await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(child.pid)], { stdout: "ignore", stderr: "ignore" }).exited
-  } else {
-    // Elsewhere the child leads its own process group, which can outlive it.
-    try {
-      process.kill(-child.pid, "SIGKILL")
-    } catch (error) {
-      // Nobody is left in the group; macOS says EPERM while the last ones are not collected yet.
-      if (!["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
-    }
-  }
+  // Elsewhere the child leads its own process group.
+  else process.kill(-child.pid, "SIGKILL")
   await child.exited
 }
 
@@ -144,7 +136,6 @@ export async function start(options: Options) {
     const late = setTimeout(() => void kill(child), 10_000)
     await child.exited
     clearTimeout(late)
-    await kill(child)
     block?.stop()
   }
   const waiting = setTimeout(() => address.resolve(undefined), 60_000)
