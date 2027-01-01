@@ -24,8 +24,8 @@ beforeEach(async () => {
 })
 afterAll(async () => {
   process.env.PATH = before
-  await rm(project, { recursive: true, force: true })
-  await rm(programs, { recursive: true, force: true })
+  // Without a path Bun empties the folder it runs in.
+  for (const folder of [project, programs]) if (folder) await rm(folder, { recursive: true, force: true })
 })
 
 const passed = Array.from({ length: 300 }, (_, index) => `case ${index} passed`).join("\n")

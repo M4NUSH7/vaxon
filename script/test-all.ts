@@ -225,18 +225,25 @@ const waiting = parts.map((part, index) => ({ part, index }))
 const results: Awaited<ReturnType<typeof run>>[] = []
 const active = new Map<number, Promise<void>>()
 let used = 0
+// [lean] the tests of lean start the whole tool: on a small machine two such processes slow each other past their time limits
+const crowded = (part: Part) => jobs <= 2 && part.package === "lean" && tools > 0
+let tools = 0
 let lowest = freemem()
 while (waiting.length || active.size) {
   lowest = Math.min(lowest, freemem())
   // One process may always run, so little memory slows the run down and never blocks it.
-  const next = waiting.findIndex(({ part }) => !active.size || (used + part.slots <= jobs && freemem() > MEMORY_FLOOR))
+  const next = waiting.findIndex(
+    ({ part }) => !active.size || (used + part.slots <= jobs && !crowded(part) && freemem() > MEMORY_FLOOR),
+  )
   for (const { part, index } of next >= 0 ? waiting.splice(next, 1) : []) {
     used += part.slots
+    if (part.package === "lean") tools++
     active.set(
       index,
       run(part, index).then((result) => {
         results.push(result)
         used -= part.slots
+        if (part.package === "lean") tools--
         active.delete(index)
       }),
     )

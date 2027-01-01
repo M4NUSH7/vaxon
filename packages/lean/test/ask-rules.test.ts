@@ -198,10 +198,13 @@ test("an agent with memory keeps it through ask and gets the hint", async () => 
   }
 })
 
-test("memory and ask are offered directly, and neither when its switch is off", async () => {
+test("memory and ask are offered directly", async () => {
   const on = await (await start()).run("build")
   expect(on.offered).toContain("memory")
   expect(on.offered).toContain("ask")
+})
+
+test("neither memory nor ask is offered when its switch is off", async () => {
   const off = await (await start({})).run("build")
   expect(off.offered).not.toContain("memory")
   expect(off.offered).not.toContain("ask")

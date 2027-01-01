@@ -1,0 +1,102 @@
+export * as LeanBenchEnds from "./ends.js"
+
+import { dlopen, ptr } from "bun:ffi"
+import { readdir, readFile } from "node:fs/promises"
+
+const MARK = "VAXON_BENCH_PROGRAMS"
+const windows = process.platform === "win32"
+
+/** A Windows job: what a program in it starts is in it too, and all of it ends with the job or with this process. */
+function job() {
+  const { symbols } = dlopen("kernel32.dll", {
+    CreateJobObjectW: { args: ["ptr", "ptr"], returns: "ptr" },
+    SetInformationJobObject: { args: ["ptr", "i32", "ptr", "u32"], returns: "i32" },
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+    AssignProcessToJobObject: { args: ["ptr", "ptr"], returns: "i32" },
+    TerminateJobObject: { args: ["ptr", "u32"], returns: "i32" },
+    CloseHandle: { args: ["ptr"], returns: "i32" },
+  })
+  const handle = symbols.CreateJobObjectW(null, null)
+  if (!handle) throw new Error("Windows gave no job for the programs of the benchmark.")
+  // JOBOBJECT_EXTENDED_LIMIT_INFORMATION with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+  const limits = new Uint8Array(144)
+  new DataView(limits.buffer).setUint32(16, 0x2000, true)
+  if (!symbols.SetInformationJobObject(handle, 9, ptr(limits), limits.length))
+    throw new Error("Windows did not take the limits of the job for the programs of the benchmark.")
+  const state = { ended: false }
+  return {
+    add(pid: number) {
+      // PROCESS_SET_QUOTA and PROCESS_TERMINATE
+      const child = symbols.OpenProcess(0x0101, 0, pid)
+      if (!child) return false
+      const added = symbols.AssignProcessToJobObject(handle, child) !== 0
+      symbols.CloseHandle(child)
+      return added
+    },
+    end() {
+      if (state.ended) return
+      state.ended = true
+      symbols.TerminateJobObject(handle, 1)
+      symbols.CloseHandle(handle)
+    },
+  }
+}
+
+/** Linux keeps the environment a process was started with, so the mark also finds those in a group of their own. */
+async function marked(id: string) {
+  const pids = (await readdir("/proc")).filter((name) => /^\d+$/.test(name))
+  const found = await Promise.all(
+    pids.map(async (pid) => {
+      const environment = await readFile(`/proc/${pid}/environ`, "latin1").catch(() => "")
+      return environment.split("\0").includes(`${MARK}=${id}`) ? [Number(pid)] : []
+    }),
+  )
+  return found.flat()
+}
+
+/** Kills a process, or a group by its negative number; false when it is there and may not be killed. */
+function kill(pid: number) {
+  try {
+    process.kill(pid, "SIGKILL")
+    return true
+  } catch (error) {
+    // macOS also says EPERM for a group whose last processes are not collected yet.
+    return process.platform === "darwin" || (error as NodeJS.ErrnoException).code === "ESRCH"
+  }
+}
+
+/** All that one program of the benchmark starts, to be ended with it. On macOS only what stays in its process group. */
+export function group() {
+  const id = crypto.randomUUID()
+  const all = windows ? job() : undefined
+  const leader: { child?: Bun.Subprocess; held: boolean } = { held: false }
+  return {
+    /** Start the program with these. */
+    options: { env: { [MARK]: id }, detached: !windows },
+    /** To be called right after the start. */
+    add(child: Bun.Subprocess) {
+      leader.child = child
+      leader.held = all?.add(child.pid) ?? false
+    },
+    /** Ends the program, if it still runs, and everything it left behind. */
+    async end() {
+      const child = leader.child
+      if (!child) return all?.end()
+      if (all) {
+        if (!leader.held && child.exitCode === null && child.signalCode === null)
+          await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(child.pid)], { stdout: "ignore", stderr: "ignore" })
+            .exited
+        return all.end()
+      }
+      const refused = !kill(-child.pid)
+      // One that is being ended can still start another, so it looks again until nothing is left.
+      for (let tries = 0; process.platform === "linux" && tries < 100; tries++) {
+        const left = await marked(id)
+        if (!left.length) return
+        left.forEach(kill)
+        await Bun.sleep(20)
+      }
+      if (refused || process.platform === "linux") console.error("A program of the benchmark could not be ended.")
+    },
+  }
+}
