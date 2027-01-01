@@ -57,12 +57,12 @@ export const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
     // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
-    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    const inFlight = new Map<SessionSchema.ID, Set<{ renames: number }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
     const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
       Effect.sync(() =>
         inFlight.get(event.data.sessionID)?.forEach((watch) => {
-          watch.renamed = true
+          watch.renames++
         }),
       ),
     )
@@ -135,7 +135,7 @@ export const layer = Layer.effect(
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
       const watch = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const watch = { renamed: false }
+          const watch = { renames: 0 }
           inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
           return watch
         }),
@@ -182,19 +182,33 @@ export const layer = Layer.effect(
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
       if (!title) return
-      const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
-      const current = yield* store.get(sessionID)
-      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
-      yield* bus
-        .publish(
-          SessionEvent.Renamed,
-          {
-            sessionID: session.id,
-            title: truncate(title),
-          },
-          { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
-        )
-        .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
+      // [lean] the turn goes on meanwhile: what it writes right before the save is no reason to drop the title, only a rename is
+      for (let saved = false; !saved; ) {
+        const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
+        const current = yield* store.get(sessionID)
+        if (!current || watch.renames > 0 || current.title !== session.title || current.title === truncate(title)) return
+        saved = yield* bus
+          .publish(
+            SessionEvent.Renamed,
+            {
+              sessionID: session.id,
+              title: truncate(title),
+            },
+            {
+              commit: (sequence) =>
+                Effect.suspend(() => {
+                  if (sequence === expectedSequence) return Effect.void
+                  // This rename is taken back, and the watch has just counted it.
+                  watch.renames--
+                  return Effect.fail(new TitleChanged())
+                }),
+            },
+          )
+          .pipe(
+            Effect.as(true),
+            Effect.catchTag("SessionTitle.TitleChanged", () => Effect.succeed(false)),
+          )
+      }
     }, Effect.scoped)
     return Service.of({ generate })
   }),

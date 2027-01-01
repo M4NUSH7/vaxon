@@ -293,7 +293,7 @@
     "packages/cli/test/standalone.test.ts": 2,
     "packages/cli/test/stats.test.ts": 13,
     "packages/cli/test/stock-isolation.test.ts": 1,
-    "packages/cli/test/trust.test.ts": 7,
+    "packages/cli/test/trust.test.ts": 8,
     "packages/cli/test/updater-install.test.ts": {
       "tests": 45,
       "skipped": [
@@ -825,7 +825,7 @@
     "packages/core/test/session-step.test.ts": 26,
     "packages/core/test/session-store.test.ts": 9,
     "packages/core/test/session-system-prompt.test.ts": 1,
-    "packages/core/test/session-title.test.ts": 27,
+    "packages/core/test/session-title.test.ts": 29,
     "packages/core/test/session-tool-progress.test.ts": 1,
     "packages/core/test/session-usage.test.ts": 3,
     "packages/core/test/session-view.test.ts": 4,
@@ -2938,7 +2938,7 @@
     "packages/cli/test/standalone.test.ts": 2,
     "packages/cli/test/stats.test.ts": 13,
     "packages/cli/test/stock-isolation.test.ts": 1,
-    "packages/cli/test/trust.test.ts": 7,
+    "packages/cli/test/trust.test.ts": 8,
     "packages/cli/test/updater-install.test.ts": {
       "tests": 45,
       "skipped": [
@@ -3356,7 +3356,7 @@
     "packages/core/test/session-step.test.ts": 26,
     "packages/core/test/session-store.test.ts": 9,
     "packages/core/test/session-system-prompt.test.ts": 1,
-    "packages/core/test/session-title.test.ts": 27,
+    "packages/core/test/session-title.test.ts": 29,
     "packages/core/test/session-tool-progress.test.ts": 1,
     "packages/core/test/session-usage.test.ts": 3,
     "packages/core/test/session-view.test.ts": 4,

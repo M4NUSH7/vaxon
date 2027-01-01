@@ -1,5 +1,5 @@
 import { TestAI } from "../../ai/test/lib/testing"
-import { beforeEach, expect } from "bun:test"
+import { beforeEach, expect, spyOn } from "bun:test"
 import { ai, AI, AIError, StreamEvent, Message, SystemPart, type TextRequest } from "@vaxon/ai/effect"
 import { ChatCompletions } from "@vaxon/ai/apis"
 import { openai } from "@vaxon/ai/providers/openai"
@@ -779,6 +779,39 @@ it.effect("preserves a manual rename completed while generation is in flight", (
     expect((yield* store.get(sessionID))?.title).toBe("Manual title")
   }),
 )
+
+for (const [name, write, expected] of [
+  ["saves a title when the turn writes", (sessionID: Session.ID) => prompt(sessionID, "More"), "Generated Title"],
+  [
+    "preserves a manual rename completed",
+    (sessionID: Session.ID) =>
+      Bus.Service.use((bus) => bus.publish(SessionEvent.Renamed, { sessionID, title: "Manual title" })),
+    "Manual title",
+  ],
+] as const)
+  it.effect(`${name} right before the title is saved`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_late_${expected.split(" ")[0]!.toLowerCase()}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Generate this title")
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const get = store.get
+      let reads = 0
+      // The second read is the last step before the title is saved.
+      const read = spyOn(store, "get").mockImplementation((id) =>
+        get(id).pipe(
+          Effect.tap(() => (++reads === 2 ? write(sessionID).pipe(Effect.provideService(Bus.Service, bus)) : Effect.void)),
+        ),
+      )
+      yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()))
+      yield* (yield* SessionTitle.Service).generate(sessionID)
+      expect(reads).toBeGreaterThanOrEqual(2)
+      expect(requests).toHaveLength(1)
+      expect((yield* get(sessionID))?.title).toBe(expected)
+    }),
+  )
 
 it.effect("preserves a same-text manual rename completed while regeneration is in flight", () =>
   Effect.gen(function* () {

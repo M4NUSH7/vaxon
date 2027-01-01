@@ -83,14 +83,16 @@ export async function start(options: Options = {}): Promise<Tool> {
     for await (const chunk of stream) seen.text += decoder.decode(chunk, { stream: true })
   }
   const address = () => seen.text.match(/^\{"url":"([^"]+)"\}/m)?.[1]
+  // A child that was killed has a signal and never an exit code.
+  const running = () => child.exitCode === null && child.signalCode === null
   const until = async (milliseconds: number, done: () => unknown) => {
     const end = Date.now() + milliseconds
-    while (!done() && child.exitCode === null && Date.now() < end) await Bun.sleep(25)
+    while (!done() && running() && Date.now() < end) await Bun.sleep(25)
   }
   const end = async () => {
     await child.stdin.end()
     await until(10_000, () => false)
-    if (child.exitCode === null) child.kill("SIGKILL")
+    if (running()) child.kill("SIGKILL")
     await child.exited
     TestBlock.refuseOthers(block.stop(), options.blocked)
   }
@@ -132,8 +134,27 @@ export async function start(options: Options = {}): Promise<Tool> {
     createSession: async (input = {}) =>
       (await api("POST", "/api/session", { location: { directory: project }, ...input })).data.id,
     prompt: async (sessionID, text) => {
-      await api("POST", `/api/session/${sessionID}/prompt`, { text })
-      await api("POST", `/api/experimental/session/${sessionID}/wait`)
+      // Only says where a turn stands that takes long; the time limit of the test still decides.
+      const late = setTimeout(async () => {
+        const ask = (route: string) =>
+          Promise.race([
+            api("GET", route).then((found) => JSON.stringify(found).slice(-1500), String),
+            Bun.sleep(3000).then(() => "no answer in 3 s"),
+          ])
+        const [session, messages] = await Promise.all([
+          ask(`/api/session/${sessionID}`),
+          ask(`/api/session/${sessionID}/message`),
+        ])
+        console.error(
+          `A turn has not ended in ${RUN_LIMIT / 1000} s.\nsession: ${session}\nmessages: ${messages}\nserver: ${seen.text.slice(-3000)}`,
+        )
+      }, RUN_LIMIT)
+      try {
+        await api("POST", `/api/session/${sessionID}/prompt`, { text })
+        await api("POST", `/api/experimental/session/${sessionID}/wait`)
+      } finally {
+        clearTimeout(late)
+      }
     },
     run: async (args, milliseconds = RUN_LIMIT) => {
       const run = Bun.spawn([...command(block), ...args], {

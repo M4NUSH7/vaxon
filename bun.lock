@@ -29,7 +29,7 @@
     },
     "packages/ai": {
       "name": "@vaxon/ai",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@aws-sdk/credential-providers": "3.1057.0",
         "@smithy/eventstream-codec": "4.2.14",
@@ -55,7 +55,7 @@
     },
     "packages/cli": {
       "name": "@vaxon/cli",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "bin": {
         "vaxon": "./bin/vaxon.cjs",
       },
@@ -120,7 +120,7 @@
     },
     "packages/client": {
       "name": "@vaxon/client",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@vaxon/protocol": "workspace:*",
         "@vaxon/schema": "workspace:*",
@@ -146,7 +146,7 @@
     },
     "packages/codemode": {
       "name": "@vaxon/codemode",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "acorn": "8.15.0",
         "effect": "catalog:",
@@ -160,7 +160,7 @@
     },
     "packages/core": {
       "name": "@vaxon/core",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
         "@effect/platform-node": "catalog:",
@@ -242,7 +242,7 @@
     },
     "packages/http-recorder": {
       "name": "@vaxon/http-recorder",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@effect/platform-node-shared": "catalog:",
       },
@@ -261,7 +261,7 @@
     },
     "packages/httpapi-codegen": {
       "name": "@vaxon/httpapi-codegen",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "effect": "catalog:",
         "prettier": "3.6.2",
@@ -274,7 +274,7 @@
     },
     "packages/latex": {
       "name": "@vaxon/latex",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@vaxon/plugin": "workspace:*",
@@ -288,7 +288,7 @@
     },
     "packages/lean": {
       "name": "@vaxon/lean",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@opentui/solid": "catalog:",
@@ -322,7 +322,7 @@
     },
     "packages/merman": {
       "name": "@vaxon/merman",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@vaxon/plugin": "workspace:*",
@@ -337,7 +337,7 @@
     },
     "packages/plugin": {
       "name": "@vaxon/plugin",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
         "@vaxon/ai": "workspace:*",
@@ -373,7 +373,7 @@
     },
     "packages/plugin-browser": {
       "name": "@vaxon/plugin-browser",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@vaxon/plugin": "workspace:*",
         "@vaxon/schema": "workspace:*",
@@ -389,7 +389,7 @@
     },
     "packages/protocol": {
       "name": "@vaxon/protocol",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@vaxon/schema": "workspace:*",
         "effect": "catalog:",
@@ -404,7 +404,7 @@
     },
     "packages/schema": {
       "name": "@vaxon/schema",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@standard-schema/spec": "catalog:",
         "effect": "catalog:",
@@ -428,7 +428,7 @@
     },
     "packages/server": {
       "name": "@vaxon/server",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
@@ -451,7 +451,7 @@
     },
     "packages/simulation": {
       "name": "@vaxon/simulation",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@vaxon/ai": "workspace:*",
@@ -471,7 +471,7 @@
     },
     "packages/theme": {
       "name": "@vaxon/theme",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentui/core": "catalog:",
         "effect": "catalog:",
@@ -485,7 +485,7 @@
     },
     "packages/tui": {
       "name": "@vaxon/tui",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentui/core": "catalog:",
         "@opentui/keymap": "catalog:",
@@ -519,11 +519,11 @@
     },
     "packages/ui": {
       "name": "@vaxon/ui",
-      "version": "0.0.0",
+      "version": "0.0.1",
     },
     "packages/util": {
       "name": "@vaxon/util",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
