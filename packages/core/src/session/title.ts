@@ -48,6 +48,9 @@ export const isUntitled = (session: SessionSchema.Info) =>
     time: { created: DateTime.toEpochMillis(session.time.created) },
   })
 
+// [lean] the last rename of each bus and every watch it was counted on, in all open folders, for a save that is taken back
+const lastRename = new WeakMap<Bus.Interface, { readonly event: unknown; readonly watches: { renames: number }[] }>()
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -59,12 +62,15 @@ export const layer = Layer.effect(
     // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
     const inFlight = new Map<SessionSchema.ID, Set<{ renames: number }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
-    // [lean] the watches that the last rename was counted on, for a save that is taken back in the same transaction
-    let counted: { renames: number }[] = []
     const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
       Effect.sync(() => {
-        counted = [...(inFlight.get(event.data.sessionID) ?? [])]
-        for (const watch of counted) watch.renames++
+        const last = lastRename.get(bus)
+        const rename = last?.event === event ? last : { event, watches: [] }
+        lastRename.set(bus, rename)
+        for (const watch of inFlight.get(event.data.sessionID) ?? []) {
+          watch.renames++
+          rename.watches.push(watch)
+        }
       }),
     )
     yield* Effect.addFinalizer(() => unproject)
@@ -187,7 +193,8 @@ export const layer = Layer.effect(
       for (let saved = false; !saved; ) {
         const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
         const current = yield* store.get(sessionID)
-        if (!current || watch.renames > 0 || current.title !== session.title || current.title === truncate(title)) return
+        if (!current || watch.renames > 0 || current.title !== session.title || current.title === truncate(title))
+          return
         saved = yield* bus
           .publish(
             SessionEvent.Renamed,
@@ -200,7 +207,7 @@ export const layer = Layer.effect(
                 Effect.suspend(() => {
                   if (sequence === expectedSequence) return Effect.void
                   // This rename is taken back, so nobody was renamed.
-                  for (const watch of counted) watch.renames--
+                  for (const watch of lastRename.get(bus)?.watches ?? []) watch.renames--
                   return Effect.fail(new TitleChanged())
                 }),
             },

@@ -415,8 +415,10 @@ export const make = Effect.fn("ConfigTrust.make")(function* () {
         const all = yield* answers
         const next = { ...all, [project]: [...of(all, project).filter((item) => item !== hash), hash].slice(-KEPT) }
         const temporary = `${file}.${crypto.randomUUID()}.tmp`
-        yield* fs.writeWithDirs(temporary, JSON.stringify(next, null, 2), 0o600)
-        yield* LeanSwap.swap(fs, temporary, file)
+        yield* fs.writeWithDirs(temporary, JSON.stringify(next, null, 2), 0o600).pipe(
+          Effect.andThen(LeanSwap.swap(fs, temporary, file)),
+          Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.ignore)),
+        )
       },
       Effect.scoped,
       writing.withPermit,
