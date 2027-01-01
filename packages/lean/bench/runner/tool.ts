@@ -67,7 +67,8 @@ export function withRuntime(env: Record<string, string | undefined>): Record<str
 
 /** Ends a process with everything it started. */
 export async function kill(child: Bun.Subprocess) {
-  if (child.exitCode !== null) return
+  // A child that a signal ended never has an exit code.
+  if (child.exitCode !== null || child.signalCode !== null) return
   if (process.platform === "win32")
     await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(child.pid)], { stdout: "ignore", stderr: "ignore" }).exited
   // Elsewhere the child leads its own process group.

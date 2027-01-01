@@ -35,7 +35,7 @@ import { LeanRuntime } from "@vaxon/lean/runtime"
 import { LayerNode } from "@vaxon/util/effect/layer-node"
 import { FSUtil } from "@vaxon/util/fs-util"
 import { AppProcess } from "@vaxon/util/process"
-import { Context, Effect, Exit, Layer } from "effect"
+import { Context, Effect, Exit, Layer, PlatformError } from "effect"
 import { location } from "./fixture/location"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -353,6 +353,47 @@ describe("a change of a settings file", () => {
     Effect.gen(function* () {
       yield* Lean.change(yield* FSUtil.Service, file, (text) => Effect.sync(() => edit(text)))
     }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node)))
+
+  /** The files of this PC, but the first `times` swaps are refused, as Windows does while somebody reads the file. */
+  const refusing = (times: number, meanwhile = () => {}) =>
+    Effect.gen(function* () {
+      const fs = yield* FSUtil.Service
+      let tries = 0
+      const rename: typeof fs.rename = (from, to) =>
+        Effect.suspend(() => {
+          if (++tries > times) return fs.rename(from, to)
+          meanwhile()
+          return Effect.fail(
+            PlatformError.systemError({ _tag: "PermissionDenied", module: "FileSystem", method: "rename" }),
+          )
+        })
+      return { fs: { ...fs, rename }, tries: () => tries }
+    }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node)))
+
+  it.live("is saved also when somebody reads the file at that moment", () =>
+    Effect.gen(function* () {
+      const directory = yield* folder
+      const file = path.join(directory, "vaxon.jsonc")
+      writeFileSync(file, "a")
+      const { fs, tries } = yield* refusing(3)
+      yield* Lean.change(fs, file, (text) => Effect.succeed(`${text}+`))
+      expect(tries()).toBe(4)
+      expect(readFileSync(file, "utf8")).toBe("a+")
+      expect(readdirSync(directory)).toEqual(["vaxon.jsonc"])
+
+      // What another program writes while it waits is not lost.
+      const other = yield* refusing(1, () => writeFileSync(file, "b"))
+      yield* Lean.change(other.fs, file, (text) => Effect.succeed(`${text}+`))
+      expect(readFileSync(file, "utf8")).toBe("b+")
+
+      // A file that can never be replaced is told, and nothing is left over.
+      const never = yield* refusing(Infinity)
+      const exit = yield* Lean.change(never.fs, file, () => Effect.succeed("lost")).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(readFileSync(file, "utf8")).toBe("b+")
+      expect(readdirSync(directory)).toEqual(["vaxon.jsonc"])
+    }),
+  )
 
   it.live("is applied again when another program wrote the file meanwhile", () =>
     Effect.gen(function* () {

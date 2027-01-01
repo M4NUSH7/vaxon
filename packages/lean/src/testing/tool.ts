@@ -10,6 +10,8 @@ const cli = path.join(import.meta.dir, "../../../cli")
 const password = "test-password"
 /** Below the 30 seconds of a test, so that a command that hangs says how far it came. */
 const RUN_LIMIT = 22_000
+/** A turn that takes longer says where it stands: starting the tool, maybe twice, has used up time of the test before. */
+const TURN_REPORT = 10_000
 
 export interface Options {
   /** The user's settings file. */
@@ -146,9 +148,9 @@ export async function start(options: Options = {}): Promise<Tool> {
           ask(`/api/session/${sessionID}/message`),
         ])
         console.error(
-          `A turn has not ended in ${RUN_LIMIT / 1000} s.\nsession: ${session}\nmessages: ${messages}\nserver: ${seen.text.slice(-3000)}`,
+          `A turn has not ended in ${TURN_REPORT / 1000} s.\nsession: ${session}\nmessages: ${messages}\nserver: ${seen.text.slice(-3000)}`,
         )
-      }, RUN_LIMIT)
+      }, TURN_REPORT)
       try {
         await api("POST", `/api/session/${sessionID}/prompt`, { text })
         await api("POST", `/api/experimental/session/${sessionID}/wait`)

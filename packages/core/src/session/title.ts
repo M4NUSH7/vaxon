@@ -59,12 +59,13 @@ export const layer = Layer.effect(
     // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
     const inFlight = new Map<SessionSchema.ID, Set<{ renames: number }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
+    // [lean] the watches that the last rename was counted on, for a save that is taken back in the same transaction
+    let counted: { renames: number }[] = []
     const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
-      Effect.sync(() =>
-        inFlight.get(event.data.sessionID)?.forEach((watch) => {
-          watch.renames++
-        }),
-      ),
+      Effect.sync(() => {
+        counted = [...(inFlight.get(event.data.sessionID) ?? [])]
+        for (const watch of counted) watch.renames++
+      }),
     )
     yield* Effect.addFinalizer(() => unproject)
 
@@ -198,8 +199,8 @@ export const layer = Layer.effect(
               commit: (sequence) =>
                 Effect.suspend(() => {
                   if (sequence === expectedSequence) return Effect.void
-                  // This rename is taken back, and the watch has just counted it.
-                  watch.renames--
+                  // This rename is taken back, so nobody was renamed.
+                  for (const watch of counted) watch.renames--
                   return Effect.fail(new TitleChanged())
                 }),
             },

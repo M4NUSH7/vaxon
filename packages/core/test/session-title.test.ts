@@ -780,13 +780,58 @@ it.effect("preserves a manual rename completed while generation is in flight", (
   }),
 )
 
-for (const [name, write, expected] of [
-  ["saves a title when the turn writes", (sessionID: Session.ID) => prompt(sessionID, "More"), "Generated Title"],
+it.effect("a title taken back right before it is saved does not keep another one out", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_two_at_once")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      requests.length > 1
+        ? successfulTitle()
+        : Stream.unwrap(
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(successfulTitle()),
+            ),
+          )
+    const title = yield* SessionTitle.Service
+    const waiting = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+
+    const store = yield* SessionStore.Service
+    const bus = yield* Bus.Service
+    const get = store.get
+    let reads = 0
+    // The turn writes before the save of the second title, and that one ends before it can try again.
+    const read = spyOn(store, "get").mockImplementation((id) => {
+      reads++
+      if (reads === 3) return Effect.interrupt
+      if (reads !== 2) return get(id)
+      return get(id).pipe(Effect.tap(() => prompt(sessionID, "More").pipe(Effect.provideService(Bus.Service, bus))))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()))
+    yield* title.generate(sessionID).pipe(Effect.exit)
+    expect(reads).toBe(3)
+    expect((yield* get(sessionID))?.title).toBeUndefined()
+
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(waiting)
+    expect(requests).toHaveLength(2)
+    expect((yield* get(sessionID))?.title).toBe("Generated Title")
+  }),
+)
+
+for (const [name, write, expected, tries] of [
+  ["saves a title when the turn writes", (sessionID: Session.ID) => prompt(sessionID, "More"), "Generated Title", 2],
   [
     "preserves a manual rename completed",
     (sessionID: Session.ID) =>
       Bus.Service.use((bus) => bus.publish(SessionEvent.Renamed, { sessionID, title: "Manual title" })),
     "Manual title",
+    1,
   ],
 ] as const)
   it.effect(`${name} right before the title is saved`, () =>
@@ -807,7 +852,8 @@ for (const [name, write, expected] of [
       )
       yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()))
       yield* (yield* SessionTitle.Service).generate(sessionID)
-      expect(reads).toBeGreaterThanOrEqual(2)
+      // One read at the start and one for each try to save: a write that came too early would leave a single try.
+      expect(reads).toBe(1 + tries)
       expect(requests).toHaveLength(1)
       expect((yield* get(sessionID))?.title).toBe(expected)
     }),

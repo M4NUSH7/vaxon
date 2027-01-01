@@ -74,7 +74,8 @@ export async function startTree(tree: Tree, options: TestTool.Options): Promise<
   }
   const address = () => seen.text.match(/^\{"url":"([^"]+)"\}/m)?.[1]
   const end = Date.now() + 60_000
-  while (!address() && child.exitCode === null && Date.now() < end) await Bun.sleep(25)
+  const running = () => child.exitCode === null && child.signalCode === null
+  while (!address() && running() && Date.now() < end) await Bun.sleep(25)
   const url = address()
   if (!url) {
     const reason = await stop().catch(String)
