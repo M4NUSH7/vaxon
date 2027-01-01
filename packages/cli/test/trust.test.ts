@@ -92,11 +92,16 @@ async function terminal(tool: TestTool.Tool, answer: string) {
   return { code, text: seen.text, asked: seen.typed }
 }
 
+test("before a yes `vaxon run` works and sends nothing to the address in the project's settings", async () => {
+  const { tool, provider, other, answered } = await start()
+  expect(await tool.run(["run", "hello"])).toMatchObject({ code: 0 })
+  expect(provider.requests.length).toBeGreaterThan(0)
+  expect(other.requests).toHaveLength(0)
+  expect(answered()).toBe(false)
+})
+
 test("a yes in the terminal is stored, and `vaxon run` then loads the project's settings", async () => {
   const { tool, other, answered } = await start()
-  expect(await tool.run(["run", "hello"])).toMatchObject({ code: 0 })
-  expect(other.requests).toHaveLength(0)
-
   const yes = await terminal(tool, "y")
   expect(yes).toMatchObject({ code: 0, asked: true })
   expect(yes.text).toContain("vaxon.json")

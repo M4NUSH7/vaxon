@@ -63,10 +63,11 @@ export async function startTree(tree: Tree, options: TestTool.Options): Promise<
   }
   void collect(child.stdout)
   void collect(child.stderr)
+  const running = () => child.exitCode === null && child.signalCode === null
   const stop = async () => {
     await child.stdin.end()
     await Promise.race([child.exited, Bun.sleep(10_000)])
-    if (child.exitCode === null) child.kill("SIGKILL")
+    if (running()) child.kill("SIGKILL")
     await child.exited
     const tried = block.stop()
     await rm(home, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
@@ -74,7 +75,7 @@ export async function startTree(tree: Tree, options: TestTool.Options): Promise<
   }
   const address = () => seen.text.match(/^\{"url":"([^"]+)"\}/m)?.[1]
   const end = Date.now() + 60_000
-  while (!address() && child.exitCode === null && Date.now() < end) await Bun.sleep(25)
+  while (!address() && running() && Date.now() < end) await Bun.sleep(25)
   const url = address()
   if (!url) {
     const reason = await stop().catch(String)

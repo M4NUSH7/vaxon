@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "name": "@vaxon/http-recorder",
   "private": true,
   "description": "Record and replay Effect HTTP and WebSocket traffic with deterministic cassettes",

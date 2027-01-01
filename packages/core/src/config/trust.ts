@@ -16,6 +16,7 @@ import { fileURLToPath } from "url"
 import { LeanGit } from "../lean-git.js"
 import { Location } from "../location.js"
 import { ConfigDiscovery } from "./discovery.js"
+import { LeanSwap } from "./lean-swap.js"
 import { ConfigMarkdown } from "./markdown.js"
 import { ConfigNormalize } from "./normalize.js"
 
@@ -414,8 +415,10 @@ export const make = Effect.fn("ConfigTrust.make")(function* () {
         const all = yield* answers
         const next = { ...all, [project]: [...of(all, project).filter((item) => item !== hash), hash].slice(-KEPT) }
         const temporary = `${file}.${crypto.randomUUID()}.tmp`
-        yield* fs.writeWithDirs(temporary, JSON.stringify(next, null, 2), 0o600)
-        yield* fs.rename(temporary, file)
+        yield* fs.writeWithDirs(temporary, JSON.stringify(next, null, 2), 0o600).pipe(
+          Effect.andThen(LeanSwap.swap(fs, temporary, file)),
+          Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.ignore)),
+        )
       },
       Effect.scoped,
       writing.withPermit,

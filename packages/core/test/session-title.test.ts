@@ -1,5 +1,5 @@
 import { TestAI } from "../../ai/test/lib/testing"
-import { beforeEach, expect } from "bun:test"
+import { beforeEach, expect, spyOn } from "bun:test"
 import { ai, AI, AIError, StreamEvent, Message, SystemPart, type TextRequest } from "@vaxon/ai/effect"
 import { ChatCompletions } from "@vaxon/ai/apis"
 import { openai } from "@vaxon/ai/providers/openai"
@@ -27,7 +27,7 @@ import { Model } from "@vaxon/core/model"
 import { Provider } from "@vaxon/core/provider"
 import { AbsolutePath } from "@vaxon/core/schema"
 import { Money } from "@vaxon/schema/money"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
@@ -119,6 +119,21 @@ const it = testEffect(
     ],
   ),
 )
+
+/** A second open folder of the same tool: its own titles, on the bus, the sessions and the agents of the first. */
+const otherFolder = Effect.gen(function* () {
+  return AppNodeBuilder.build(SessionTitle.node, [
+    aiClient.replace(client),
+    Model.node.replace(smallModels),
+    SessionRunnerModel.node.replace(models),
+    Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/other") })),
+    PluginSupervisor.node.replace(Layer.empty),
+    Bus.node.replace(Layer.succeed(Bus.Service, yield* Bus.Service)),
+    Database.node.replace(Layer.succeed(Database.Service, yield* Database.Service)),
+    SessionStore.node.replace(Layer.succeed(SessionStore.Service, yield* SessionStore.Service)),
+    Agent.node.replace(Layer.succeed(Agent.Service, yield* Agent.Service)),
+  ])
+})
 
 const insertSession = (id: Session.ID, title?: string, created?: number, model?: Model.Ref) =>
   Effect.gen(function* () {
@@ -779,6 +794,130 @@ it.effect("preserves a manual rename completed while generation is in flight", (
     expect((yield* store.get(sessionID))?.title).toBe("Manual title")
   }),
 )
+
+it.effect("a title taken back right before it is saved does not keep another one out", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_two_at_once")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      requests.length > 1
+        ? successfulTitle()
+        : Stream.unwrap(
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(successfulTitle()),
+            ),
+          )
+    const title = yield* SessionTitle.Service
+    const waiting = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+
+    const store = yield* SessionStore.Service
+    const bus = yield* Bus.Service
+    const get = store.get
+    let reads = 0
+    // The turn writes before the save of the second title, and that one ends before it can try again.
+    const read = spyOn(store, "get").mockImplementation((id) => {
+      reads++
+      if (reads === 3) return Effect.interrupt
+      if (reads !== 2) return get(id)
+      return get(id).pipe(Effect.tap(() => prompt(sessionID, "More").pipe(Effect.provideService(Bus.Service, bus))))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()))
+    yield* title.generate(sessionID).pipe(Effect.exit)
+    expect(reads).toBe(3)
+    expect((yield* get(sessionID))?.title).toBeUndefined()
+
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(waiting)
+    expect(requests).toHaveLength(2)
+    expect((yield* get(sessionID))?.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("a title taken back in one open folder does not keep out the one of another", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_two_folders")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      requests.length > 1
+        ? successfulTitle()
+        : Stream.unwrap(
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(successfulTitle()),
+            ),
+          )
+    const store = yield* SessionStore.Service
+    const bus = yield* Bus.Service
+    const other = Context.get(yield* Layer.build(Layer.fresh(yield* otherFolder)), SessionTitle.Service)
+    const waiting = yield* other.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+
+    const get = store.get
+    let reads = 0
+    const read = spyOn(store, "get").mockImplementation((id) => {
+      reads++
+      if (reads === 3) return Effect.interrupt
+      if (reads !== 2) return get(id)
+      return get(id).pipe(Effect.tap(() => prompt(sessionID, "More").pipe(Effect.provideService(Bus.Service, bus))))
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()))
+    yield* (yield* SessionTitle.Service).generate(sessionID).pipe(Effect.exit)
+    expect(reads).toBe(3)
+    expect((yield* get(sessionID))?.title).toBeUndefined()
+
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(waiting)
+    expect(requests).toHaveLength(2)
+    expect((yield* get(sessionID))?.title).toBe("Generated Title")
+  }),
+)
+
+for (const [name, write, expected, tries] of [
+  ["saves a title when the turn writes", (sessionID: Session.ID) => prompt(sessionID, "More"), "Generated Title", 2],
+  [
+    "preserves a manual rename completed",
+    (sessionID: Session.ID) =>
+      Bus.Service.use((bus) => bus.publish(SessionEvent.Renamed, { sessionID, title: "Manual title" })),
+    "Manual title",
+    1,
+  ],
+] as const)
+  it.effect(`${name} right before the title is saved`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_late_${expected.split(" ")[0]!.toLowerCase()}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Generate this title")
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const get = store.get
+      let reads = 0
+      // The second read is the last step before the title is saved.
+      const read = spyOn(store, "get").mockImplementation((id) =>
+        get(id).pipe(
+          Effect.tap(() =>
+            ++reads === 2 ? write(sessionID).pipe(Effect.provideService(Bus.Service, bus)) : Effect.void,
+          ),
+        ),
+      )
+      yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()))
+      yield* (yield* SessionTitle.Service).generate(sessionID)
+      // One read at the start and one for each try to save: a write that came too early would leave a single try.
+      expect(reads).toBe(1 + tries)
+      expect(requests).toHaveLength(1)
+      expect((yield* get(sessionID))?.title).toBe(expected)
+    }),
+  )
 
 it.effect("preserves a same-text manual rename completed while regeneration is in flight", () =>
   Effect.gen(function* () {

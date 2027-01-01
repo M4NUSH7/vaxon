@@ -16,7 +16,7 @@ import { LeanTrust } from "@vaxon/lean/trust/index"
 import { LayerNode } from "@vaxon/util/effect/layer-node"
 import { FSUtil } from "@vaxon/util/fs-util"
 import { Global } from "@vaxon/util/global"
-import { Duration, Effect, Layer, Logger } from "effect"
+import { Duration, Effect, Exit, Layer, Logger } from "effect"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { withEnv } from "../fixture/env"
 import { location } from "../fixture/location"
@@ -413,6 +413,36 @@ describe("ConfigTrust", () => {
       Effect.gen(function* () {
         yield* write(root, { ...project, "data/trust.json": "{ broken" })
         expect(yield* opened(root, agent, [])).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.live("an answer that cannot be saved is told, and leaves no file behind", () =>
+    withTempDir(({ path: root }) =>
+      Effect.gen(function* () {
+        // A folder in the place of the answers can never be replaced by a file.
+        yield* write(root, { ...project, "data/trust.json/inside": "" })
+        const exit = yield* Effect.flatMap(ConfigTrust.make(), (trust) => trust.approve("hash")).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              LayerNode.compile(FSUtil.node),
+              Global.layerWith({
+                config: path.join(root, "config"),
+                data: path.join(root, "data"),
+                home: path.join(root, "home"),
+              }),
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make(path.join(root, "project")) })),
+              ),
+            ),
+          ),
+          Effect.scoped,
+          Effect.exit,
+        )
+        expect(Exit.isFailure(exit)).toBe(true)
+        const left = yield* Effect.promise(() => fs.readdir(path.join(root, "data")))
+        expect(left.filter((name) => name.endsWith(".tmp"))).toEqual([])
       }),
     ),
   )

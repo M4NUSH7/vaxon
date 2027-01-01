@@ -293,7 +293,7 @@
     "packages/cli/test/standalone.test.ts": 2,
     "packages/cli/test/stats.test.ts": 13,
     "packages/cli/test/stock-isolation.test.ts": 1,
-    "packages/cli/test/trust.test.ts": 7,
+    "packages/cli/test/trust.test.ts": 8,
     "packages/cli/test/updater-install.test.ts": {
       "tests": 45,
       "skipped": [
@@ -436,7 +436,7 @@
     "packages/core/test/config/skill.test.ts": 16,
     "packages/core/test/config/snapshot.test.ts": 1,
     "packages/core/test/config/tool-output.test.ts": 1,
-    "packages/core/test/config/trust.test.ts": 34,
+    "packages/core/test/config/trust.test.ts": 35,
     "packages/core/test/config/watch.test.ts": 3,
     "packages/core/test/config/websearch.test.ts": 1,
     "packages/core/test/credential-refresh.test.ts": 8,
@@ -537,7 +537,7 @@
     "packages/core/test/kv.test.ts": 7,
     "packages/core/test/lean-git.test.ts": 16,
     "packages/core/test/lean.test.ts": {
-      "tests": 35,
+      "tests": 36,
       "skipped": [
         "a change of a settings file > keeps a link and the rights of the file",
         "a settings file that cannot be read > is still the user's when it is a link to another folder"
@@ -825,7 +825,7 @@
     "packages/core/test/session-step.test.ts": 26,
     "packages/core/test/session-store.test.ts": 9,
     "packages/core/test/session-system-prompt.test.ts": 1,
-    "packages/core/test/session-title.test.ts": 27,
+    "packages/core/test/session-title.test.ts": 31,
     "packages/core/test/session-tool-progress.test.ts": 1,
     "packages/core/test/session-usage.test.ts": 3,
     "packages/core/test/session-view.test.ts": 4,
@@ -2938,7 +2938,7 @@
     "packages/cli/test/standalone.test.ts": 2,
     "packages/cli/test/stats.test.ts": 13,
     "packages/cli/test/stock-isolation.test.ts": 1,
-    "packages/cli/test/trust.test.ts": 7,
+    "packages/cli/test/trust.test.ts": 8,
     "packages/cli/test/updater-install.test.ts": {
       "tests": 45,
       "skipped": [
@@ -3058,7 +3058,7 @@
     "packages/core/test/config/skill.test.ts": 16,
     "packages/core/test/config/snapshot.test.ts": 1,
     "packages/core/test/config/tool-output.test.ts": 1,
-    "packages/core/test/config/trust.test.ts": 34,
+    "packages/core/test/config/trust.test.ts": 35,
     "packages/core/test/config/watch.test.ts": 3,
     "packages/core/test/config/websearch.test.ts": 1,
     "packages/core/test/credential-refresh.test.ts": 8,
@@ -3120,7 +3120,7 @@
     "packages/core/test/job.test.ts": 35,
     "packages/core/test/kv.test.ts": 7,
     "packages/core/test/lean-git.test.ts": 16,
-    "packages/core/test/lean.test.ts": 31,
+    "packages/core/test/lean.test.ts": 32,
     "packages/core/test/location-activity.test.ts": 9,
     "packages/core/test/location-filesystem.test.ts": 13,
     "packages/core/test/location-host.test.ts": 7,
@@ -3356,7 +3356,7 @@
     "packages/core/test/session-step.test.ts": 26,
     "packages/core/test/session-store.test.ts": 9,
     "packages/core/test/session-system-prompt.test.ts": 1,
-    "packages/core/test/session-title.test.ts": 27,
+    "packages/core/test/session-title.test.ts": 31,
     "packages/core/test/session-tool-progress.test.ts": 1,
     "packages/core/test/session-usage.test.ts": 3,
     "packages/core/test/session-view.test.ts": 4,

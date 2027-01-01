@@ -11,6 +11,7 @@ import path from "path"
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { Bus } from "./bus.js"
 import { ConfigDiscovery } from "./config/discovery.js"
+import { LeanSwap } from "./config/lean-swap.js"
 import { ConfigVariable } from "./config/variable.js"
 import { Config } from "./config.js"
 import { Location } from "./location.js"
@@ -104,9 +105,11 @@ export const change = Effect.fn("Lean.change")(function* <E, R, E2 = never, R2 =
       yield* fs.ensureDir(path.dirname(real))
       yield* fs.writeFileString(temporary, next, { mode })
       if (mode !== undefined) yield* fs.chmod(temporary, mode)
-      if ((yield* read) !== before)
-        return yield* new ChangedError({ message: `Another program keeps changing ${file}. Try again` })
-      yield* fs.rename(temporary, real)
+      const same = Effect.gen(function* () {
+        if ((yield* read) !== before)
+          return yield* new ChangedError({ message: `Another program keeps changing ${file}. Try again` })
+      })
+      yield* LeanSwap.swap(fs, temporary, real, same)
     }).pipe(Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.ignore)))
     yield* keep(next, write)
   })
