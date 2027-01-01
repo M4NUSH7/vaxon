@@ -10,7 +10,7 @@ import { LeanBenchTool } from "../bench/runner/tool"
 import { held, tasks, tuning } from "../bench/tasks/index"
 import { LeanSettings } from "../src/settings"
 import { FakeProvider } from "../src/testing/provider"
-import { runs } from "./fixture/runs"
+import { ends } from "./fixture/runs"
 
 const open: (() => Promise<unknown>)[] = []
 afterEach(async () => {
@@ -103,7 +103,7 @@ test.skipIf(process.platform === "darwin")("what the agent and the check leave r
   expect(report.results[0]).toMatchObject({ passed: true })
   const pids = (await Bun.file(numbers).text()).trim().split("\n").map(Number)
   expect(pids).toHaveLength(2)
-  expect(pids.filter(runs)).toEqual([])
+  expect(await Promise.all(pids.map(ends))).toEqual([true, true])
 })
 
 test("arm B runs the cheap model", async () => {

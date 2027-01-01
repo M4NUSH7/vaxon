@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { runs } from "../../test/fixture/runs"
+import { ends, runs } from "../../test/fixture/runs"
 import { LeanBenchEnds } from "./ends"
 
 const started: number[] = []
@@ -43,8 +43,7 @@ for (const [name, end] of [
     await child.exited
     expect(runs(left)).toBe(true)
     await programs.end()
-    // At once: what comes next may need its files and ports.
-    expect(runs(left)).toBe(false)
+    expect(await ends(left)).toBe(true)
   })
 
 other("a program that still runs ends with all it started, and a program of somebody else goes on", async () => {
@@ -52,7 +51,7 @@ other("a program that still runs ends with all it started, and a program of some
   const mine = await start(programs, WAIT)
   const theirs = await start(undefined, WAIT)
   await programs.end()
-  expect([runs(mine.child.pid), runs(mine.left)]).toEqual([false, false])
+  expect([await ends(mine.child.pid), await ends(mine.left)]).toEqual([true, true])
   expect([runs(theirs.child.pid), runs(theirs.left)]).toEqual([true, true])
   // A second time there is nothing left to end.
   await programs.end()

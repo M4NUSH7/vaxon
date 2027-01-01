@@ -65,6 +65,9 @@ async function marked(id: string) {
   return found.flat()
 }
 
+/** Whether a process on Linux has not ended yet; one that nobody collected has. */
+const alive = async (pid: number) => /\) [^ZX] /.test(await readFile(`/proc/${pid}/stat`, "latin1").catch(() => ""))
+
 /** Kills a process, or a group by its negative number; false when it is there and may not be killed. */
 function kill(pid: number) {
   try {
@@ -87,13 +90,17 @@ async function close(child: Bun.Subprocess, all: ReturnType<typeof job>, held: b
 
 /** Ends the process group and, on Linux, every process with the mark; false when one of them stays. */
 async function sweep(child: Bun.Subprocess, id: string) {
+  if (process.platform !== "linux") return kill(-child.pid)
+  const seen = new Set(await marked(id))
   const ended = kill(-child.pid)
-  if (process.platform !== "linux") return ended
-  // One that is being ended can still start another, so it looks again until nothing is left.
-  for (let tries = 0; tries < 100; tries++) {
+  // One that is being ended can still start another, and it loses its mark before its files and ports are free.
+  for (let tries = 0; tries < 250; tries++) {
     const left = await marked(id)
-    if (!left.length) return ended
-    left.forEach(kill)
+    for (const pid of left) {
+      seen.add(pid)
+      kill(pid)
+    }
+    if (!left.length && !(await Promise.all([...seen].map(alive))).includes(true)) return ended
     await Bun.sleep(20)
   }
   return false
