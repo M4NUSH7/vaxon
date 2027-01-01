@@ -1,5 +1,4 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import * as files from "node:fs/promises"
 import path from "node:path"
 import { LeanBenchArms } from "../bench/runner/arms"
@@ -536,33 +535,39 @@ test("a run that breaks after a priced call is written down with that price and 
   expect(report).toMatchObject({ results: [], summary: [], broken: "Broken runs: $0.0110 spent, in no arm above." })
 })
 
-test.skipIf(process.platform === "win32")(
-  "what a program started is ended also when a signal ended the program",
-  async () => {
-    const child = Bun.spawn(["sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!; kill -SEGV $$"], {
+test.skipIf(process.platform === "win32")("what a program started ends with it, however it ended", async () => {
+  // An ended process that nobody collected yet still has a number.
+  const runs = (pid: number) =>
+    /^[^Z]/.test(
+      Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)])
+        .stdout.toString()
+        .trim(),
+    )
+  const ends = async (pid: number) => {
+    for (let tries = 0; runs(pid) && tries < 200; tries++) await Bun.sleep(10)
+    return !runs(pid)
+  }
+  for (const end of ["kill -SEGV $$", "exit 1"]) {
+    const child = Bun.spawn(["sh", "-c", `sleep 60 >/dev/null 2>&1 & echo $!; ${end}`], {
       stdout: "pipe",
       stderr: "ignore",
       detached: true,
     })
     const started = Number(await new Response(child.stdout).text())
     await child.exited
-    expect(child.signalCode).toBe("SIGSEGV")
-    const runs = () => {
-      // An ended process that nobody collected yet still has a number, but no command line.
-      try {
-        return readFileSync(`/proc/${started}/cmdline`, "utf8") !== ""
-      } catch {
-        return false
-      }
-    }
-    expect(runs()).toBe(true)
+    expect([end, runs(started)]).toEqual([end, true])
     await LeanBenchTool.kill(child)
-    for (let tries = 0; runs() && tries < 200; tries++) await Bun.sleep(10)
-    expect(runs()).toBe(false)
+    expect([end, await ends(started)]).toEqual([end, true])
     // Nothing is left to end.
     await LeanBenchTool.kill(child)
-  },
-)
+  }
+
+  const home = await LeanBenchTool.folder()
+  open.push(() => files.rm(home, { recursive: true, force: true }))
+  const task = { ...tuning[0]!, check: "sleep 60 & echo $! > started" }
+  expect(await LeanBenchRun.check(task, home, { PATH: process.env.PATH })).toBe(true)
+  expect(await ends(Number(await files.readFile(path.join(home, "started"), "utf8")))).toBe(true)
+})
 
 test("a broken run counts its decision calls too", async () => {
   const { input } = await start(routed({ input: 2000, output: 300 }))

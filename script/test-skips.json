@@ -2124,7 +2124,7 @@
     "packages/lean/test/bench-runner.test.ts": {
       "tests": 44,
       "skipped": [
-        "what a program started is ended also when a signal ended the program"
+        "what a program started ends with it, however it ended"
       ]
     },
     "packages/lean/test/block.test.ts": 8,
