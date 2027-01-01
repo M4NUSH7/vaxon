@@ -65,6 +65,38 @@ function kill(pid: number) {
   }
 }
 
+/** Ends a job; false when the program was too fast to be put in it, so that what it left is not known. */
+async function close(child: Bun.Subprocess, all: ReturnType<typeof job>, held: boolean) {
+  all.end()
+  if (held) return true
+  if (child.exitCode !== null || child.signalCode !== null) return false
+  const tree = ["taskkill", "/T", "/F", "/PID", String(child.pid)]
+  return (await Bun.spawn(tree, { stdout: "ignore", stderr: "ignore" }).exited) === 0
+}
+
+/** Ends the process group and, on Linux, every process with the mark; false when one of them stays. */
+async function sweep(child: Bun.Subprocess, id: string) {
+  const ended = kill(-child.pid)
+  if (process.platform !== "linux") return ended
+  // One that is being ended can still start another, so it looks again until nothing is left.
+  for (let tries = 0; tries < 100; tries++) {
+    const left = await marked(id)
+    if (!left.length) return ended
+    left.forEach(kill)
+    await Bun.sleep(20)
+  }
+  return false
+}
+
+/** Waits for the end of a program, but not for ever; false when it still runs. */
+export async function exited(child: Bun.Subprocess, ms: number) {
+  const late = Promise.withResolvers<false>()
+  const timer = setTimeout(() => late.resolve(false), ms)
+  const ended = await Promise.race([child.exited.then(() => true), late.promise])
+  clearTimeout(timer)
+  return ended
+}
+
 /** All that one program of the benchmark starts, to be ended with it. On macOS only what stays in its process group. */
 export function group() {
   const id = crypto.randomUUID()
@@ -82,21 +114,10 @@ export function group() {
     async end() {
       const child = leader.child
       if (!child) return all?.end()
-      if (all) {
-        if (!leader.held && child.exitCode === null && child.signalCode === null)
-          await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(child.pid)], { stdout: "ignore", stderr: "ignore" })
-            .exited
-        return all.end()
-      }
-      const refused = !kill(-child.pid)
-      // One that is being ended can still start another, so it looks again until nothing is left.
-      for (let tries = 0; process.platform === "linux" && tries < 100; tries++) {
-        const left = await marked(id)
-        if (!left.length) return
-        left.forEach(kill)
-        await Bun.sleep(20)
-      }
-      if (refused || process.platform === "linux") console.error("A program of the benchmark could not be ended.")
+      const complete = all ? await close(child, all, leader.held) : await sweep(child, id)
+      // Only then its folder and its ports are free for what comes next.
+      const gone = await exited(child, 5_000)
+      if (!complete || !gone) console.error("A program that the benchmark started may still run.")
     },
   }
 }

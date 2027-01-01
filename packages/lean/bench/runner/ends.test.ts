@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { runs } from "../../test/fixture/runs"
 import { LeanBenchEnds } from "./ends"
 
 const started: number[] = []
@@ -7,15 +7,6 @@ afterEach(() => {
   for (const pid of started.splice(0)) if (runs(pid)) process.kill(pid, "SIGKILL")
 })
 
-function runs(pid: number) {
-  try {
-    process.kill(pid, 0)
-    // An ended process that nobody collected yet still has a number.
-    return process.platform !== "linux" || !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))
-  } catch {
-    return false
-  }
-}
 async function ends(pid: number) {
   for (let tries = 0; runs(pid) && tries < 300; tries++) await Bun.sleep(10)
   return !runs(pid)
@@ -65,7 +56,7 @@ other("a program that still runs ends with all it started, and a program of some
   const mine = await start(programs, WAIT)
   const theirs = await start(undefined, WAIT)
   await programs.end()
-  await mine.child.exited
+  expect(runs(mine.child.pid)).toBe(false)
   expect(await ends(mine.left)).toBe(true)
   expect([runs(theirs.child.pid), runs(theirs.left)]).toEqual([true, true])
   // A second time there is nothing left to end.

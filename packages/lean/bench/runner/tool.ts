@@ -127,7 +127,7 @@ export async function start(options: Options) {
   void child.exited.then(() => address.resolve(undefined))
   const stop = async () => {
     await child.stdin.end()
-    await Promise.race([child.exited, Bun.sleep(10_000)])
+    await LeanBenchEnds.exited(child, 10_000)
     await programs.end()
     block?.stop()
   }
