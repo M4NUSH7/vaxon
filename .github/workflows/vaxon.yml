@@ -37,10 +37,12 @@ jobs:
           - { name: tests linux 1/3, os: ubuntu-24.04, run: bun script/test-all.ts --shard=1/3 }
           - { name: tests linux 2/3, os: ubuntu-24.04, run: bun script/test-all.ts --shard=2/3 }
           - { name: tests linux 3/3, os: ubuntu-24.04, run: bun script/test-all.ts --shard=3/3 }
-          - { name: tests windows 1/4, os: windows-2025, run: bun script/test-all.ts --shard=1/4 }
-          - { name: tests windows 2/4, os: windows-2025, run: bun script/test-all.ts --shard=2/4 }
-          - { name: tests windows 3/4, os: windows-2025, run: bun script/test-all.ts --shard=3/4 }
-          - { name: tests windows 4/4, os: windows-2025, run: bun script/test-all.ts --shard=4/4 }
+          - { name: tests windows 1/6, os: windows-2025, run: bun script/test-all.ts --shard=1/6 }
+          - { name: tests windows 2/6, os: windows-2025, run: bun script/test-all.ts --shard=2/6 }
+          - { name: tests windows 3/6, os: windows-2025, run: bun script/test-all.ts --shard=3/6 }
+          - { name: tests windows 4/6, os: windows-2025, run: bun script/test-all.ts --shard=4/6 }
+          - { name: tests windows 5/6, os: windows-2025, run: bun script/test-all.ts --shard=5/6 }
+          - { name: tests windows 6/6, os: windows-2025, run: bun script/test-all.ts --shard=6/6 }
           - { name: build linux, os: ubuntu-24.04, run: bun script/gate.ts --only=build }
           - { name: build windows, os: windows-2025, run: bun script/gate.ts --only=build }
     steps:
